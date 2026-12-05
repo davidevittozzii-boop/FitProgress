@@ -57,6 +57,9 @@ let currentDomsFilters = [];
 let activeWorkoutDayKey = null;
 let progSearchQuery = '';
 
+// Modalità inserimento Progressi per esercizio ('standard' | 'failure')
+let progInputModes = {};
+
 // Stato pagina "Nuova Scheda" (usato nella Parte 2)
 let newRoutineDraft = {
     name: '',
@@ -110,11 +113,11 @@ function formatDate(ds) {
 
 function escapeHtml(str) {
     return String(str || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+        .replace(/&/g, '&' + 'amp;')
+        .replace(/</g, '&' + 'lt;')
+        .replace(/>/g, '&' + 'gt;')
+        .replace(/"/g, '&' + 'quot;')
+        .replace(/'/g, '&' + '#39;');
 }
 
 function safeParseJSON(raw, fallback) {
@@ -125,6 +128,75 @@ function safeParseJSON(raw, fallback) {
     } catch (e) {
         return fallback;
     }
+}
+
+// ==================== HELPER LOG STANDARD & CEDIMENTO ====================
+function isFailureLog(log) {
+    return !!(log && log.mode === 'failure' && Array.isArray(log.setDetails) && log.setDetails.length > 0);
+}
+
+function getLogTotalSets(log) {
+    if (!log) return 0;
+    if (isFailureLog(log)) return log.setDetails.length;
+    return parseInt(log.sets, 10) || 0;
+}
+
+function getLogTotalReps(log) {
+    if (!log) return 0;
+    if (isFailureLog(log)) {
+        return log.setDetails.reduce((acc, s) => acc + (parseFloat(s.reps) || 0), 0);
+    }
+    return (parseFloat(log.sets) || 0) * (parseFloat(log.reps) || 0);
+}
+
+function getLogAvgReps(log) {
+    if (!log) return 10;
+    if (isFailureLog(log)) {
+        const count = log.setDetails.length;
+        return count > 0 ? getLogTotalReps(log) / count : 10;
+    }
+    return parseFloat(log.reps) || 10;
+}
+
+function getLogMaxWeight(log) {
+    if (!log) return 0;
+    if (isFailureLog(log)) {
+        return Math.max(0, ...log.setDetails.map(s => parseFloat(s.weight) || 0));
+    }
+    return parseFloat(log.weight) || 0;
+}
+
+function getLogVolume(log) {
+    if (!log) return 0;
+    if (isFailureLog(log)) {
+        return log.setDetails.reduce((acc, s) => acc + ((parseFloat(s.reps) || 0) * (parseFloat(s.weight) || 0)), 0);
+    }
+    return (parseFloat(log.sets) || 0) * (parseFloat(log.reps) || 0) * (parseFloat(log.weight) || 0);
+}
+
+function getLogBest1RM(log) {
+    if (!log) return 0;
+    if (isFailureLog(log)) {
+        let best = 0;
+        log.setDetails.forEach(s => {
+            const w = parseFloat(s.weight) || 0;
+            const r = parseFloat(s.reps) || 0;
+            if (w > 0) {
+                const est = +(w * (1 + r / 30)).toFixed(1);
+                if (est > best) best = est;
+            }
+        });
+        return best;
+    }
+    const w = parseFloat(log.weight) || 0;
+    const r = parseFloat(log.reps) || 0;
+    return w > 0 ? +(w * (1 + r / 30)).toFixed(1) : 0;
+}
+
+function hasVariableSetWeights(setDetails) {
+    if (!Array.isArray(setDetails) || setDetails.length <= 1) return false;
+    const firstW = parseFloat(setDetails[0].weight) || 0;
+    return setDetails.some(s => (parseFloat(s.weight) || 0) !== firstW);
 }
 
 // ==================== STATO ROUTINE & NORMALIZZAZIONE ====================
@@ -793,8 +865,6 @@ function handleBackupFileSelected(event) {
     event.target.value = '';
 }
 
-// Importatore robusto: accetta sia il dump piatto v1 ({ "all_saved_routines": "{...}", "hist_...": "[...]" })
-// sia snapshot strutturati v2 ({ exercise_history: {...}, diet_logs: {...}, ... })
 function importBackupPayload(rawText) {
     let parsed;
     try {
@@ -827,7 +897,6 @@ function importBackupPayload(rawText) {
                             localStorage.setItem(key, JSON.stringify(val));
                         }
                     }
-                    // Ricarica in memoria e normalizza subito
                     allRoutines = safeParseJSON(localStorage.getItem('all_saved_routines'), null);
                     if (!allRoutines || typeof allRoutines !== 'object' || Object.keys(allRoutines).length === 0) {
                         allRoutines = { "default-routine-id": JSON.parse(JSON.stringify(defaultRoutineData)) };
@@ -1197,13 +1266,14 @@ function calculateWorkoutCaloriesForDate(dateStr) {
         }
 
         dayLogs.forEach(log => {
-            const sets = parseInt(log.sets, 10) || 0;
-            const reps = parseInt(log.reps, 10) || 10;
+            const sets = getLogTotalSets(log);
+            const reps = getLogAvgReps(log);
             if (sets <= 0) return;
 
             let effortMult = 1.0;
             if (log.effort === 'easy') effortMult = 0.85;
             else if (log.effort === 'hard') effortMult = 1.20;
+            if (isFailureLog(log)) effortMult = Math.max(effortMult, 1.15);
 
             const repFactor = Math.max(0.8, Math.min(1.3, reps / 10));
             const kcalPerSet = 7.5 * massFactor * muscleMultiplier * effortMult * repFactor;
@@ -2057,7 +2127,7 @@ function renderAdvisorContent() {
 // ============================================================================
 // FITPROGRESS — APP.JS (PARTE 2 di 2)
 // Pagina Nuova Scheda, Gestione Schede, Scheda Giorni/Esercizi, Filtro DOMS,
-// Swap Macchinario, Progressi + Ricerca + Grafici Moderni, Calendario & Mappa
+// Swap Macchinario, Progressi (+ Modalità Cedimento) & Grafici, Calendario & Mappa
 // ============================================================================
 
 // ==================== HELPER MUSCOLI & CATEGORIE ====================
@@ -2423,7 +2493,6 @@ function openRoutinesPage() {
     renderRoutinesList();
     openSubpage('subpage-routines');
 }
-// Alias di sicurezza
 function openRoutinesManager() { openRoutinesPage(); }
 function closeRoutinesManager() { closeSubpage('subpage-routines'); }
 
@@ -2623,21 +2692,15 @@ function removeDomsFilter() {
     reopenCurrentTab();
 }
 
-// Rileva se un esercizio tocca un muscolo affaticato anche in intensità 1
 function isHitByDoms(exMuscles) {
     if (!exMuscles || currentDomsFilters.length === 0) return false;
     for (const m of currentDomsFilters) {
         if ((exMuscles[m] || 0) >= 1) return true;
-        // Polpacci possono essere mappati su front-calves o back-calves
         if (m === 'front-calves' && (exMuscles['back-calves'] || 0) >= 1) return true;
     }
     return false;
 }
 
-// Regola utente:
-// Rimuove solo per oggi gli esercizi che toccano (anche a intensità 1) i muscoli affaticati
-// e li sostituisce con esercizi per altri muscoli allenati quel giorno in intensità 1 (non infortunati);
-// se non presenti, passa a sostituire con muscoli allenati quel giorno in intensità 2 (e infine 3).
 function findDomsSubstitute(originalEx, dayExercises, usedNamesSet) {
     const int1Muscles = new Set();
     const int2Muscles = new Set();
@@ -2669,7 +2732,6 @@ function findDomsSubstitute(originalEx, dayExercises, usedNamesSet) {
         });
 
         if (candidates.length === 0) return null;
-        // Ordina preferendo gli esercizi che stimolano maggiormente i muscoli target sicuri
         candidates.sort((a, b) => {
             let sA = 0, sB = 0;
             targetSet.forEach(m => { sA += (a.muscles[m] || 0); sB += (b.muscles[m] || 0); });
@@ -2964,7 +3026,6 @@ function renderWorkouts() {
 
         let html = `
             <div id="tab-${key}" class="giorno-tab tab-content">
-                <!-- RIQUADRO GIORNATA -->
                 <div class="mb-4 plasma-card-cyan p-4 rounded-2xl space-y-3">
                     <div class="flex justify-between items-start gap-2">
                         <div class="min-w-0">
@@ -3123,7 +3184,7 @@ function saveRest(id) {
 
 function handleEnter(e, el) { if (e.key === 'Enter') el.blur(); }
 
-// ==================== SEZIONE PROGRESSI (+ RICERCA & GRAFICI MODERNI) ====================
+// ==================== SEZIONE PROGRESSI (+ MODALITA' CEDIMENTO & GRAFICI) ====================
 function filterProgressioniList() {
     const inp = document.getElementById('prog-search-input');
     const clearBtn = document.getElementById('prog-search-clear');
@@ -3190,6 +3251,130 @@ function setEffort(exId, level) {
             btn.classList.add('opacity-40', 'scale-90');
         }
     });
+}
+
+// --- GESTIONE MODALITA' CEDIMENTO (SERIE PER SERIE) ---
+function setProgInputMode(exId, mode) {
+    progInputModes[exId] = mode;
+
+    const stdBox = document.getElementById(`prog-std-box-${exId}`);
+    const failBox = document.getElementById(`prog-fail-box-${exId}`);
+    const btnStd = document.getElementById(`pmode-std-${exId}`);
+    const btnFail = document.getElementById(`pmode-fail-${exId}`);
+
+    if (mode === 'failure') {
+        if (stdBox) stdBox.classList.add('hidden');
+        if (failBox) failBox.classList.remove('hidden');
+        if (btnStd) btnStd.className = "py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-white transition-all";
+        if (btnFail) btnFail.className = "py-1.5 rounded-lg text-[10px] font-black bg-gradient-to-r from-orange-500 to-fuchsia-600 text-white shadow transition-all";
+
+        // Se l'utente aveva già scritto un carico in modalità standard, lo porta nella Serie 1
+        const stdWeight = (document.getElementById(`inp-weight-${exId}`)?.value || '').trim();
+        const firstFailW = document.querySelector(`#failure-rows-${exId} .fail-weight-inp`);
+        if (stdWeight && firstFailW && !firstFailW.value) {
+            firstFailW.value = stdWeight;
+            updateFailureWeightPlaceholders(exId);
+        }
+    } else {
+        if (stdBox) stdBox.classList.remove('hidden');
+        if (failBox) failBox.classList.add('hidden');
+        if (btnStd) btnStd.className = "py-1.5 rounded-lg text-[10px] font-black plasma-btn-primary transition-all";
+        if (btnFail) btnFail.className = "py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-white transition-all";
+    }
+}
+
+function buildFailureRowHtml(exId, setNum, defaultWeightPlaceholder = '') {
+    const ph = setNum === 1 ? 'Kg' : (defaultWeightPlaceholder ? `= ${defaultWeightPlaceholder}` : '= S1');
+    return `
+        <div class="failure-set-row grid grid-cols-12 gap-2 items-center">
+            <div class="col-span-2 text-center">
+                <span class="fail-set-badge inline-flex items-center justify-center w-full py-2 rounded-lg bg-slate-950 border border-orange-500/35 text-[10px] font-black text-orange-300">S${setNum}</span>
+            </div>
+            <div class="col-span-4">
+                <input type="number" min="1" placeholder="Reps" class="fail-reps-inp prog-empty-input w-full rounded-xl py-2 px-2 text-white font-black text-sm text-center outline-none">
+            </div>
+            <div class="col-span-4">
+                <input type="number" step="0.5" placeholder="${escapeHtml(ph)}" oninput="updateFailureWeightPlaceholders('${exId}')" class="fail-weight-inp prog-empty-input w-full rounded-xl py-2 px-2 text-white font-black text-sm text-center outline-none">
+            </div>
+            <div class="col-span-2 flex justify-center">
+                <button type="button" onclick="removeFailureSetRow('${exId}', this)" title="Rimuovi serie" class="w-8 h-8 rounded-lg bg-slate-950/90 border border-slate-800 text-slate-500 hover:text-rose-400 hover:border-rose-500/40 flex items-center justify-center transition-colors">
+                    <i class="fas fa-times text-[10px]"></i>
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+function addFailureSetRow(exId) {
+    const container = document.getElementById(`failure-rows-${exId}`);
+    if (!container) return;
+    const rows = container.querySelectorAll('.failure-set-row');
+    const nextNum = rows.length + 1;
+
+    // Recupera l'ultimo peso inserito per mostrarlo nel placeholder
+    let lastW = '';
+    rows.forEach(r => {
+        const val = (r.querySelector('.fail-weight-inp')?.value || '').trim();
+        if (val !== '') lastW = val;
+    });
+
+    container.insertAdjacentHTML('beforeend', buildFailureRowHtml(exId, nextNum, lastW));
+    const newRow = container.lastElementChild;
+    const repsInp = newRow?.querySelector('.fail-reps-inp');
+    if (repsInp) repsInp.focus();
+}
+
+function removeFailureSetRow(exId, btnEl) {
+    const container = document.getElementById(`failure-rows-${exId}`);
+    if (!container) return;
+    const rows = container.querySelectorAll('.failure-set-row');
+    if (rows.length <= 1) return;
+    btnEl.closest('.failure-set-row')?.remove();
+    renumberFailureRows(exId);
+    updateFailureWeightPlaceholders(exId);
+}
+
+function renumberFailureRows(exId) {
+    const container = document.getElementById(`failure-rows-${exId}`);
+    if (!container) return;
+    container.querySelectorAll('.failure-set-row').forEach((row, idx) => {
+        const badge = row.querySelector('.fail-set-badge');
+        if (badge) badge.innerText = `S${idx + 1}`;
+    });
+}
+
+function updateFailureWeightPlaceholders(exId) {
+    const container = document.getElementById(`failure-rows-${exId}`);
+    if (!container) return;
+    let lastW = '';
+    container.querySelectorAll('.failure-set-row').forEach((row, idx) => {
+        const inp = row.querySelector('.fail-weight-inp');
+        if (!inp) return;
+        const val = (inp.value || '').trim();
+        if (val !== '') {
+            lastW = val;
+        }
+        if (idx === 0) {
+            inp.placeholder = 'Kg';
+        } else {
+            inp.placeholder = lastW !== '' ? `= ${lastW}` : '= S1';
+        }
+    });
+}
+
+function applySuggestedWeight(exId, suggestedW) {
+    if (!suggestedW) return;
+    const mode = progInputModes[exId] || 'standard';
+    if (mode === 'failure') {
+        const firstFailW = document.querySelector(`#failure-rows-${exId} .fail-weight-inp`);
+        if (firstFailW) {
+            firstFailW.value = suggestedW;
+            updateFailureWeightPlaceholders(exId);
+        }
+    } else {
+        const stdEl = document.getElementById(`inp-weight-${exId}`);
+        if (stdEl) stdEl.value = suggestedW;
+    }
 }
 
 function renderProgressioni() {
@@ -3262,7 +3447,6 @@ function renderProgressioni() {
             return h.length > 0 && !activeNames.includes(ex.name);
         });
 
-        // Applica filtro di ricerca se presente
         if (progSearchQuery) {
             vE = vE.filter(ex =>
                 ex.name.toLowerCase().includes(progSearchQuery) ||
@@ -3297,9 +3481,8 @@ function renderProgressioni() {
 
             if (h.length > 0) {
                 const lastLog = h[0];
-                // Badge AUMENTA PESO sopra l'esercizio quando sforzo precedente = verde ("easy" / leggero)
                 if (lastLog.effort === 'easy') {
-                    const oldW = parseFloat(lastLog.weight) || 0;
+                    const oldW = getLogMaxWeight(lastLog);
                     let suggestedW = oldW;
                     if (oldW > 0) {
                         if (oldW <= 25) suggestedW += 1;
@@ -3307,7 +3490,7 @@ function renderProgressioni() {
                         else suggestedW += 2.5;
                     }
                     increaseBadgeHtml = `
-                        <button type="button" onclick="const el=document.getElementById('inp-weight-${ex.id}'); if(el) el.value='${suggestedW || ''}';" class="w-full mb-2.5 py-1.5 px-3 rounded-xl plasma-increase-badge text-[10px] font-black uppercase tracking-wider flex items-center justify-between">
+                        <button type="button" onclick="applySuggestedWeight('${ex.id}', '${suggestedW || ''}')" class="w-full mb-2.5 py-1.5 px-3 rounded-xl plasma-increase-badge text-[10px] font-black uppercase tracking-wider flex items-center justify-between">
                             <span><i class="fas fa-arrow-up mr-1.5"></i>AUMENTA PESO — Sforzo leggero 🟢</span>
                             ${suggestedW > 0 ? `<span class="bg-slate-950/25 px-2 py-0.5 rounded-lg">Prova ${suggestedW} kg</span>` : ''}
                         </button>`;
@@ -3318,20 +3501,50 @@ function renderProgressioni() {
                     if (l.effort === 'easy') effortDot = '🟢';
                     else if (l.effort === 'hard') effortDot = '🔴';
 
+                    let logSummaryHtml = '';
+                    if (isFailureLog(l)) {
+                        const varW = hasVariableSetWeights(l.setDetails);
+                        if (varW) {
+                            const chips = l.setDetails.map(sd =>
+                                `<span class="bg-slate-900/90 border border-orange-500/30 px-1.5 py-0.5 rounded text-[10px] font-bold text-slate-200">${escapeHtml(sd.reps)}×<b class="text-cyan-300">${escapeHtml(sd.weight)}kg</b></span>`
+                            ).join(' ');
+                            logSummaryHtml = `
+                                <div class="flex flex-col items-end gap-1">
+                                    <div class="flex items-center gap-1">
+                                        <span class="bg-orange-500/20 text-orange-300 border border-orange-400/40 px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase">🔥 Cedimento (${l.setDetails.length}s)</span>
+                                        <span class="text-[11px]">${effortDot}</span>
+                                    </div>
+                                    <div class="flex flex-wrap justify-end gap-1">${chips}</div>
+                                </div>`;
+                        } else {
+                            const repsSeq = l.setDetails.map(sd => sd.reps).join(' • ');
+                            const singleW = l.setDetails[0].weight;
+                            logSummaryHtml = `
+                                <div class="flex items-center flex-wrap justify-end gap-1">
+                                    <span class="bg-orange-500/20 text-orange-300 border border-orange-400/40 px-1.5 py-0.5 rounded-md font-extrabold text-[10px]">🔥 ${escapeHtml(repsSeq)}</span>
+                                    <span class="font-black text-cyan-300 text-sm">${escapeHtml(singleW)} kg</span>
+                                    <span class="text-[11px]">${effortDot}</span>
+                                </div>`;
+                        }
+                    } else {
+                        logSummaryHtml = `
+                            <div class="flex items-center">
+                                <span class="bg-violet-500/15 text-violet-200 border border-violet-400/30 px-1.5 py-0.5 rounded-md font-bold mr-1.5">${escapeHtml(l.sets)}×${escapeHtml(l.reps)}</span>
+                                <span class="font-black text-cyan-300 text-sm">${escapeHtml(l.weight)} kg</span>
+                                <span class="text-[11px] ml-1.5">${effortDot}</span>
+                            </div>`;
+                    }
+
                     hH += `
                         <div class="flex justify-between items-center text-xs border-b border-slate-800/80 py-2 last:border-none last:pb-0 w-full">
                             <div class="flex-1 min-w-0">
-                                <div class="flex justify-between items-center pr-2">
-                                    <span class="text-slate-400 font-semibold">${formatDate(l.date)}</span>
-                                    <div class="flex items-center">
-                                        <span class="bg-violet-500/15 text-violet-200 border border-violet-400/30 px-1.5 py-0.5 rounded-md font-bold mr-1.5">${escapeHtml(l.sets)}×${escapeHtml(l.reps)}</span>
-                                        <span class="font-black text-cyan-300 text-sm">${escapeHtml(l.weight)} kg</span>
-                                        <span class="text-[11px] ml-1.5">${effortDot}</span>
-                                    </div>
+                                <div class="flex justify-between items-center gap-2 pr-2">
+                                    <span class="text-slate-400 font-semibold shrink-0">${formatDate(l.date)}</span>
+                                    ${logSummaryHtml}
                                 </div>
                                 ${l.note ? `<div class="text-[11px] text-slate-400 italic mt-1"><i class="far fa-comment-dots text-cyan-400 mr-1"></i>${escapeHtml(l.note)}</div>` : ''}
                             </div>
-                            <button onclick="deleteLog('${hk}', ${i})" title="Elimina serie" class="text-slate-500 hover:text-rose-400 p-1.5 ml-1"><i class="fas fa-times"></i></button>
+                            <button onclick="deleteLog('${hk}', ${i})" title="Elimina serie" class="text-slate-500 hover:text-rose-400 p-1.5 ml-1 shrink-0"><i class="fas fa-times"></i></button>
                         </div>`;
                 });
             } else {
@@ -3351,6 +3564,14 @@ function renderProgressioni() {
                 ? `<span class="text-[10px] font-bold text-cyan-300 bg-slate-950 px-2 py-0.5 rounded-md border border-cyan-500/30 shrink-0">Target: ${escapeHtml(targetSets)}×${escapeHtml(targetReps)}</span>`
                 : '';
 
+            const curMode = progInputModes[ex.id] || 'standard';
+            const isFailureMode = curMode === 'failure';
+            const initFailRowsCount = Math.max(2, Math.min(6, parseInt(targetSets, 10) || 3));
+            let initFailRowsHtml = '';
+            for (let rIdx = 1; rIdx <= initFailRowsCount; rIdx++) {
+                initFailRowsHtml += buildFailureRowHtml(ex.id, rIdx);
+            }
+
             dHtml += `
                 <div class="${ex.isDomsSub || ex.isPastSub || ex.isSwapSub ? 'plasma-card-magenta' : 'plasma-card'} rounded-2xl p-3.5 ${ex.deletedFromRoutine && !ex.isPastSub ? 'opacity-80' : ''}">
                     ${increaseBadgeHtml}
@@ -3364,7 +3585,18 @@ function renderProgressioni() {
                             ${targetHint}
                         </div>
 
-                        <div class="grid grid-cols-3 gap-2.5 mb-3">
+                        <!-- SELETTORE MODALITA': STANDARD vs CEDIMENTO -->
+                        <div class="grid grid-cols-2 gap-1 bg-slate-950/90 p-1 rounded-xl border border-slate-800/90 mb-3">
+                            <button type="button" id="pmode-std-${ex.id}" onclick="setProgInputMode('${ex.id}', 'standard')" class="${!isFailureMode ? 'py-1.5 rounded-lg text-[10px] font-black plasma-btn-primary transition-all' : 'py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-white transition-all'}">
+                                <i class="fas fa-sliders-h mr-1"></i>Standard
+                            </button>
+                            <button type="button" id="pmode-fail-${ex.id}" onclick="setProgInputMode('${ex.id}', 'failure')" class="${isFailureMode ? 'py-1.5 rounded-lg text-[10px] font-black bg-gradient-to-r from-orange-500 to-fuchsia-600 text-white shadow transition-all' : 'py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-white transition-all'}">
+                                <i class="fas fa-fire mr-1"></i>A Cedimento
+                            </button>
+                        </div>
+
+                        <!-- INPUT MODALITA' STANDARD -->
+                        <div id="prog-std-box-${ex.id}" class="${isFailureMode ? 'hidden' : ''} grid grid-cols-3 gap-2.5 mb-3">
                             <div class="text-center">
                                 <label class="text-[9px] font-extrabold text-cyan-400 uppercase mb-1 block">Serie</label>
                                 <input type="number" id="inp-sets-${ex.id}" class="prog-empty-input w-full rounded-xl p-2 text-white font-black text-base text-center outline-none">
@@ -3376,6 +3608,25 @@ function renderProgressioni() {
                             <div class="text-center">
                                 <label class="text-[9px] font-extrabold text-emerald-400 uppercase mb-1 block">Carico (Kg)</label>
                                 <input type="number" step="0.5" id="inp-weight-${ex.id}" class="prog-empty-input w-full rounded-xl p-2 text-white font-black text-base text-center outline-none">
+                            </div>
+                        </div>
+
+                        <!-- INPUT MODALITA' A CEDIMENTO (SERIE PER SERIE) -->
+                        <div id="prog-fail-box-${ex.id}" class="${isFailureMode ? '' : 'hidden'} mb-3 space-y-2">
+                            <div class="grid grid-cols-12 gap-2 text-center text-[9px] font-extrabold uppercase tracking-wider px-0.5">
+                                <div class="col-span-2 text-orange-400">Serie</div>
+                                <div class="col-span-4 text-amber-400">Reps fatte</div>
+                                <div class="col-span-4 text-emerald-400">Carico (Kg)</div>
+                                <div class="col-span-2 text-slate-500"></div>
+                            </div>
+                            <div id="failure-rows-${ex.id}" class="space-y-2">
+                                ${initFailRowsHtml}
+                            </div>
+                            <div class="flex items-center justify-between gap-2 pt-1">
+                                <span class="text-[9px] text-slate-400 italic">Carico vuoto = uguale alla serie prec.</span>
+                                <button type="button" onclick="addFailureSetRow('${ex.id}')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-orange-500/40 text-orange-300 text-[10px] font-extrabold flex items-center gap-1 shrink-0">
+                                    <i class="fas fa-plus text-[9px]"></i> Serie
+                                </button>
                             </div>
                         </div>
 
@@ -3446,23 +3697,88 @@ function toggleNote(id) {
 
 function saveProgression(exId, hk, isSubstitute) {
     const d = document.getElementById('prog-date')?.value;
-    const s = document.getElementById(`inp-sets-${exId}`)?.value;
-    const r = document.getElementById(`inp-reps-${exId}`)?.value;
-    const w = document.getElementById(`inp-weight-${exId}`)?.value;
     const n = document.getElementById(`note-${exId}`)?.value || '';
     const effort = document.getElementById(`inp-effort-${exId}`)?.value || 'normal';
     const b = document.getElementById(`btn-save-${exId}`);
+    const mode = progInputModes[exId] || 'standard';
 
-    if (!d || !s || !r || !w) {
+    const flashError = () => {
         if (b) {
             b.style.background = 'linear-gradient(135deg, #e11d48, #be123c)';
             setTimeout(() => { b.style.background = ''; }, 1200);
         }
-        return;
+    };
+
+    if (!d) return flashError();
+
+    let newEntry = null;
+
+    if (mode === 'failure') {
+        const container = document.getElementById(`failure-rows-${exId}`);
+        if (!container) return flashError();
+
+        const rows = Array.from(container.querySelectorAll('.failure-set-row'));
+        const setDetails = [];
+        let lastValidWeight = null;
+
+        for (let idx = 0; idx < rows.length; idx++) {
+            const rawReps = (rows[idx].querySelector('.fail-reps-inp')?.value || '').trim();
+            const rawWeight = (rows[idx].querySelector('.fail-weight-inp')?.value || '').trim();
+
+            if (rawWeight !== '') {
+                const parsedW = parseFloat(rawWeight);
+                if (!isNaN(parsedW) && parsedW >= 0) lastValidWeight = parsedW;
+            }
+
+            if (rawReps === '') continue;
+            const parsedReps = parseInt(rawReps, 10);
+            if (isNaN(parsedReps) || parsedReps <= 0) continue;
+
+            if (lastValidWeight === null) return flashError();
+
+            setDetails.push({
+                set: setDetails.length + 1,
+                reps: parsedReps,
+                weight: lastValidWeight
+            });
+        }
+
+        if (setDetails.length === 0) return flashError();
+
+        const maxWeight = Math.max(...setDetails.map(x => x.weight));
+        const repsLabel = setDetails.map(x => x.reps).join('-');
+
+        newEntry = {
+            date: d,
+            mode: 'failure',
+            sets: String(setDetails.length),
+            reps: repsLabel,
+            weight: String(maxWeight),
+            setDetails,
+            note: n,
+            isSubstitute: !!isSubstitute,
+            effort
+        };
+    } else {
+        const s = document.getElementById(`inp-sets-${exId}`)?.value;
+        const r = document.getElementById(`inp-reps-${exId}`)?.value;
+        const w = document.getElementById(`inp-weight-${exId}`)?.value;
+        if (!s || !r || !w) return flashError();
+
+        newEntry = {
+            date: d,
+            mode: 'standard',
+            sets: s,
+            reps: r,
+            weight: w,
+            note: n,
+            isSubstitute: !!isSubstitute,
+            effort
+        };
     }
 
     const h = safeParseJSON(localStorage.getItem(hk), []);
-    h.unshift({ date: d, sets: s, reps: r, weight: w, note: n, isSubstitute: !!isSubstitute, effort });
+    h.unshift(newEntry);
     h.sort((a, b) => new Date(b.date) - new Date(a.date));
     localStorage.setItem(hk, JSON.stringify(h));
 
@@ -3542,11 +3858,9 @@ function renderChart(eId, hk) {
 
     cD.forEach(x => {
         labels.push(formatDate(x.date));
-        const p = parseFloat(x.weight) || 0;
-        const r = parseFloat(x.reps) || 0;
-        const s = parseFloat(x.sets) || 0;
-        const oneRM = +(p * (1 + r / 30)).toFixed(1);
-        const vol = Math.round(s * r * p);
+        const p = getLogMaxWeight(x);
+        const oneRM = getLogBest1RM(x);
+        const vol = Math.round(getLogVolume(x));
         data1RM.push(oneRM);
         dataVol.push(vol);
         if (p > maxWeight) maxWeight = p;
@@ -3819,7 +4133,6 @@ function renderMapWithRange() {
     targetDates.forEach(td => { exercisesByDate[td] = []; });
     const processedKeys = new Set();
 
-    // Analizza tutte le chiavi hist_* (così include anche esercizi di altre schede o sostitutivi!)
     const exLookup = {};
     if (typeof exerciseDB !== 'undefined') {
         exerciseDB.forEach(e => { exLookup[getHistKey(e.name)] = { name: e.name, muscles: e.muscles || {} }; });
@@ -3845,7 +4158,7 @@ function renderMapWithRange() {
             if (todaysLogs.length > 0) {
                 exercisesByDate[td].push({ name: meta.name, logs: todaysLogs });
                 todaysLogs.forEach(log => {
-                    const st = parseInt(log.sets, 10) || 0;
+                    const st = getLogTotalSets(log);
                     if (st > 0 && meta.muscles) {
                         for (const [m, sc] of Object.entries(meta.muscles)) {
                             s[m] = (s[m] || 0) + (sc * st);
@@ -3863,7 +4176,18 @@ function renderMapWithRange() {
                 exerciseListHtml += `<div class="plasma-inner-box p-3 rounded-xl mb-2"><div class="font-extrabold text-white text-xs border-b border-slate-800 pb-1 mb-2">${escapeHtml(item.name)}</div>`;
                 item.logs.forEach(log => {
                     const effDot = log.effort === 'easy' ? '🟢' : (log.effort === 'hard' ? '🔴' : '🟡');
-                    exerciseListHtml += `<div class="flex justify-between items-center text-xs text-slate-400 mt-1"><span class="bg-slate-900 border border-slate-700 px-2 py-0.5 rounded text-violet-300 font-bold">${escapeHtml(log.sets)} × ${escapeHtml(log.reps)}</span><span class="font-black text-emerald-400">${escapeHtml(log.weight)} Kg ${effDot}</span></div>`;
+                    if (isFailureLog(log)) {
+                        const varW = hasVariableSetWeights(log.setDetails);
+                        if (varW) {
+                            const detailStr = log.setDetails.map(sd => `${sd.reps}×${sd.weight}kg`).join(' • ');
+                            exerciseListHtml += `<div class="flex justify-between items-center gap-2 text-xs text-slate-400 mt-1"><span class="bg-orange-500/15 border border-orange-500/35 px-2 py-0.5 rounded text-orange-300 font-bold text-[10px]">🔥 Cedimento</span><span class="font-bold text-emerald-400 text-right">${escapeHtml(detailStr)} ${effDot}</span></div>`;
+                        } else {
+                            const repsSeq = log.setDetails.map(sd => sd.reps).join(' • ');
+                            exerciseListHtml += `<div class="flex justify-between items-center gap-2 text-xs text-slate-400 mt-1"><span class="bg-orange-500/15 border border-orange-500/35 px-2 py-0.5 rounded text-orange-300 font-bold">🔥 ${escapeHtml(repsSeq)}</span><span class="font-black text-emerald-400">${escapeHtml(log.setDetails[0].weight)} Kg ${effDot}</span></div>`;
+                        }
+                    } else {
+                        exerciseListHtml += `<div class="flex justify-between items-center text-xs text-slate-400 mt-1"><span class="bg-slate-900 border border-slate-700 px-2 py-0.5 rounded text-violet-300 font-bold">${escapeHtml(log.sets)} × ${escapeHtml(log.reps)}</span><span class="font-black text-emerald-400">${escapeHtml(log.weight)} Kg ${effDot}</span></div>`;
+                    }
                 });
                 exerciseListHtml += `</div>`;
             });

@@ -1,18 +1,92 @@
 // ============================================================================
 // FITPROGRESS — REPORT.JS (PLASMA GLOW EDITION)
 // Hub Report (Fuochi + 4 Pagine Dedicate: Grado, Analisi Giornate, Ranked,
-// Analisi Allenamento con Radar + Crescita % + Stallo) & Card Wrapped
+// Analisi Allenamento con Radar + Crescita % + Stallo Personalizzabile) & Card Wrapped
+// Supporto completo Modalità Standard, Modalità A Cedimento & Soglia Stallo
 // ============================================================================
+
+const STALL_THRESHOLD_STORAGE_KEY = 'report_stall_threshold';
+const STALL_THRESHOLD_MIN = 2;
+const STALL_THRESHOLD_MAX = 12;
+
+// Preset basati su linee guida ACSM (Progression Models) e NSCA (Regola 2-for-2)
+const STALL_LEVEL_PRESETS = [
+    {
+        id: 'beginner',
+        label: 'Principiante',
+        exp: '0–12 mesi',
+        range: '2–3 sedute',
+        value: 3,
+        color: 'text-emerald-300',
+        advice: 'Adattamenti neuromuscolari rapidi (ACSM/NSCA): dopo 2–3 sedute identiche conviene verificare tecnica, buffer o provare un incremento del 2,5–5%.'
+    },
+    {
+        id: 'intermediate',
+        label: 'Intermedio',
+        exp: '1–3 anni',
+        range: '4–5 sedute',
+        value: 5,
+        color: 'text-cyan-300',
+        advice: 'Progressione più graduale (doppia progressione): mantenere lo stesso peso per 3–4 sedute mentre aumenti le ripetizioni o consolidi la tecnica è fisiologico.'
+    },
+    {
+        id: 'advanced',
+        label: 'Avanzato',
+        exp: '3+ anni',
+        range: '6–8 sedute',
+        value: 7,
+        color: 'text-fuchsia-300',
+        advice: 'Programmazione a blocchi/mesocicli (ACSM/NSCA): restare sullo stesso carico per 4–6 sedute è normale prima di uno scarico (deload) o di un nuovo picco.'
+    }
+];
+
+function loadSavedStallThreshold() {
+    const raw = parseInt(localStorage.getItem(STALL_THRESHOLD_STORAGE_KEY) || '3', 10);
+    if (isNaN(raw)) return 3;
+    return Math.max(STALL_THRESHOLD_MIN, Math.min(STALL_THRESHOLD_MAX, raw));
+}
 
 const reportState = {
     range: '30', // '7' | '30' | '90' | 'all' | 'custom'
     customStart: '',
     customEnd: '',
-    selectedWorkoutDate: null
+    selectedWorkoutDate: null,
+    stallThreshold: loadSavedStallThreshold(),
+    showStallGuide: false
 };
 
 let reportRadarChart = null;
 let lastComputedReport = null;
+
+function getStallThreshold() {
+    const val = parseInt(reportState.stallThreshold, 10);
+    if (isNaN(val)) return 3;
+    return Math.max(STALL_THRESHOLD_MIN, Math.min(STALL_THRESHOLD_MAX, val));
+}
+
+function setStallThreshold(newVal) {
+    const clamped = Math.max(STALL_THRESHOLD_MIN, Math.min(STALL_THRESHOLD_MAX, parseInt(newVal, 10) || 3));
+    reportState.stallThreshold = clamped;
+    localStorage.setItem(STALL_THRESHOLD_STORAGE_KEY, String(clamped));
+    renderReportDashboard();
+}
+
+function adjustStallThreshold(delta) {
+    setStallThreshold(getStallThreshold() + delta);
+}
+
+function toggleStallGuide() {
+    reportState.showStallGuide = !reportState.showStallGuide;
+    if (document.getElementById('subpage-report-allenamento')?.classList.contains('open')) {
+        renderTrainingAnalysisSubpage();
+    }
+}
+
+function getStallLevelInfoForThreshold(n) {
+    if (n <= 3) return STALL_LEVEL_PRESETS[0];
+    if (n <= 5) return STALL_LEVEL_PRESETS[1];
+    return STALL_LEVEL_PRESETS[2];
+}
 
 // Scala Badge Volume Storico Generale (~8-9 mesi per arrivare a Stellare)
 const VOLUME_BADGES = [
@@ -137,20 +211,53 @@ function gatherAllWorkoutLogs() {
         };
 
         arr.forEach(l => {
-            const sets = parseFloat(l.sets) || 0;
-            const reps = parseFloat(l.reps) || 0;
-            const weight = parseFloat(l.weight) || 0;
-            if (!l.date || sets <= 0) return;
-            const volume = sets * reps * weight;
-            const oneRM = weight > 0 ? +(weight * (1 + reps / 30)).toFixed(1) : 0;
+            if (!l || !l.date) return;
+
+            const isFail = !!(l.mode === 'failure' && Array.isArray(l.setDetails) && l.setDetails.length > 0);
+            let sets = 0;
+            let reps = 0;
+            let totalReps = 0;
+            let weight = 0;
+            let volume = 0;
+            let oneRM = 0;
+
+            if (isFail) {
+                sets = l.setDetails.length;
+                totalReps = l.setDetails.reduce((acc, s) => acc + (parseFloat(s.reps) || 0), 0);
+                reps = sets > 0 ? +(totalReps / sets).toFixed(1) : 0;
+                weight = Math.max(0, ...l.setDetails.map(s => parseFloat(s.weight) || 0));
+                volume = l.setDetails.reduce((acc, s) => acc + ((parseFloat(s.reps) || 0) * (parseFloat(s.weight) || 0)), 0);
+                l.setDetails.forEach(s => {
+                    const sw = parseFloat(s.weight) || 0;
+                    const sr = parseFloat(s.reps) || 0;
+                    if (sw > 0) {
+                        const est = +(sw * (1 + sr / 30)).toFixed(1);
+                        if (est > oneRM) oneRM = est;
+                    }
+                });
+            } else {
+                sets = parseFloat(l.sets) || 0;
+                reps = parseFloat(l.reps) || 0;
+                totalReps = sets * reps;
+                weight = parseFloat(l.weight) || 0;
+                volume = sets * reps * weight;
+                oneRM = weight > 0 ? +(weight * (1 + reps / 30)).toFixed(1) : 0;
+            }
+
+            if (sets <= 0) return;
+
             allLogs.push({
                 histKey: key,
                 name: meta.name,
                 category: meta.category,
                 muscles: meta.muscles,
                 date: l.date,
+                mode: isFail ? 'failure' : 'standard',
+                setDetails: isFail ? l.setDetails : null,
                 sets,
                 reps,
+                repsLabel: isFail ? l.setDetails.map(s => s.reps).join('-') : String(l.reps || 0),
+                totalReps,
                 weight,
                 volume,
                 oneRM,
@@ -184,7 +291,6 @@ function computeConsistencyMetrics(allLogs, periodLogs, bounds) {
             if (diffDays === 1) currentStreak++;
             else currentStreak = 1;
 
-            // Regola fuochi invariata: +1 ad ogni allenamento; se resti fermo 7+ giorni interi si spengono tutti
             if (diffDays - 1 >= 7) activeFires = 1;
             else activeFires++;
         }
@@ -342,10 +448,8 @@ function renderReportDashboard() {
     const nutritionSummary = computeNutritionSummary(bounds);
     const measuresSummary = computeMeasuresSummary(bounds);
 
-    // 1. Hero Fuochi (visibile per primo nella tab Report)
     renderReportFiresHero(costanzaData);
 
-    // 2. Aggiorna i badge laterali delle 4 voci premibili dell'Hub
     const gradoIcon = document.getElementById('rep-hub-grado-icon');
     const gradoVal = document.getElementById('rep-hub-grado-val');
     const volVal = document.getElementById('rep-hub-vol-val');
@@ -359,7 +463,6 @@ function renderReportDashboard() {
     }
     if (volVal) volVal.innerText = `${formatKg(costanzaData.totalAllTimeKg)} kg`;
 
-    // Conta quanti muscoli sono già stati attivati per il badge Ranked
     const rankedTotals = computeMuscleRankedVolumes(allLogs);
     const activeZonesCount = rankedTotals.displayMuscles.filter(x => x.vol > 0).length;
     if (rankedVal) rankedVal.innerText = activeZonesCount > 0 ? `${activeZonesCount}/18 attivi` : '18 zone';
@@ -388,7 +491,6 @@ function renderReportDashboard() {
         rankedTotals
     };
 
-    // Aggiorna in tempo reale solo le eventuali sub-pagine attualmente aperte
     if (document.getElementById('subpage-report-grado')?.classList.contains('open')) renderGradoSubpage();
     if (document.getElementById('subpage-report-giornate')?.classList.contains('open')) renderGiornateSubpage();
     if (document.getElementById('subpage-report-ranked')?.classList.contains('open')) renderRankedSubpage();
@@ -564,7 +666,7 @@ function renderGiornateSubpage() {
     const dayLogs = byDate[selDate];
     const dayVol = dayLogs.reduce((s, x) => s + x.volume, 0);
     const daySets = dayLogs.reduce((s, x) => s + x.sets, 0);
-    const dayReps = dayLogs.reduce((s, x) => s + (x.sets * x.reps), 0);
+    const dayReps = dayLogs.reduce((s, x) => s + (x.totalReps || (x.sets * x.reps)), 0);
     const burn = typeof calculateWorkoutCaloriesForDate === 'function' ? calculateWorkoutCaloriesForDate(selDate) : { kcal: 0 };
     const dayComp = getVolumeComparison(dayVol);
 
@@ -581,6 +683,16 @@ function renderGiornateSubpage() {
     const exDetailHtml = Object.values(exGroups).map(g => {
         const setsLine = g.items.map(it => {
             const dot = it.effort === 'easy' ? '🟢' : (it.effort === 'hard' ? '🔴' : '🟡');
+            if (it.mode === 'failure' && Array.isArray(it.setDetails) && it.setDetails.length > 0) {
+                const firstW = parseFloat(it.setDetails[0].weight) || 0;
+                const varW = it.setDetails.some(sd => (parseFloat(sd.weight) || 0) !== firstW);
+                if (varW) {
+                    const detailTxt = it.setDetails.map(sd => `${sd.reps}×${sd.weight}kg`).join(' • ');
+                    return `<span class="bg-orange-950/50 px-2 py-0.5 rounded-md border border-orange-500/40 text-[10px] font-semibold text-orange-200">🔥 ${escapeHtml(detailTxt)} ${dot}</span>`;
+                }
+                const repsSeq = it.setDetails.map(sd => sd.reps).join('•');
+                return `<span class="bg-orange-950/50 px-2 py-0.5 rounded-md border border-orange-500/40 text-[10px] font-semibold text-orange-200">🔥 ${escapeHtml(repsSeq)} @ <b class="text-emerald-400">${escapeHtml(firstW)}kg</b> ${dot}</span>`;
+            }
             return `<span class="bg-slate-950 px-2 py-0.5 rounded-md border border-slate-800 text-[10px] font-semibold text-slate-200">${it.sets}×${it.reps} @ <b class="text-emerald-400">${it.weight}kg</b> ${dot}</span>`;
         }).join(' ');
         return `
@@ -621,7 +733,6 @@ function renderGiornateSubpage() {
             <div class="text-[11px] text-slate-200">${totalComp.icon} ${totalComp.text}</div>
         </div>
 
-        <!-- DETTAGLIO GIORNATA SELEZIONATA -->
         <div class="plasma-card rounded-2xl p-4 space-y-3">
             <div class="flex justify-between items-center border-b border-slate-800 pb-2.5">
                 <div>
@@ -657,7 +768,6 @@ function renderGiornateSubpage() {
             <div class="space-y-2">${exDetailHtml}</div>
         </div>
 
-        <!-- ELENCO TUTTE LE GIORNATE -->
         <div class="plasma-card rounded-2xl p-4 space-y-2.5">
             <div class="text-[10px] font-extrabold text-violet-300 uppercase tracking-wider">Tutte le Giornate Registrate</div>
             <div class="space-y-2">${allDaysListHtml}</div>
@@ -815,6 +925,7 @@ function renderRankedSubpage() {
 
 // ==================== PAGINA 4: ANALISI ALLENAMENTO (RADAR + CRESCITA % + STALLO) ====================
 function computeOverloadAndStallData(allLogs, periodLogs, bounds) {
+    const stallThreshold = getStallThreshold();
     const activeRoutineExNames = new Set();
     if (typeof currentRoutine !== 'undefined' && currentRoutine && currentRoutine.days) {
         Object.values(currentRoutine.days).forEach(d => {
@@ -860,16 +971,18 @@ function computeOverloadAndStallData(allLogs, periodLogs, bounds) {
             }
         }
 
-        // Aggrega per data seduta
+        // Aggrega per data seduta (carico max, 1RM migliore, volume e rep totali della seduta)
         const seenDays = {};
         sorted.forEach(l => {
             const sc = l.oneRM || l.volume;
+            const tReps = l.totalReps || (l.sets * l.reps);
             if (!seenDays[l.date]) {
-                seenDays[l.date] = { date: l.date, sc, w: l.weight, vol: l.volume };
+                seenDays[l.date] = { date: l.date, sc, w: l.weight, vol: l.volume, totalReps: tReps };
             } else {
                 if (l.weight > seenDays[l.date].w) seenDays[l.date].w = l.weight;
                 if (sc > seenDays[l.date].sc) seenDays[l.date].sc = sc;
-                if (l.volume > seenDays[l.date].vol) seenDays[l.date].vol = l.volume;
+                seenDays[l.date].vol += l.volume;
+                seenDays[l.date].totalReps += tReps;
             }
         });
         const dayArr = Object.values(seenDays).sort((a, b) => a.date.localeCompare(b.date));
@@ -878,24 +991,33 @@ function computeOverloadAndStallData(allLogs, periodLogs, bounds) {
         const periodDays = dayArr.filter(d => d.date >= bounds.startStr && d.date <= bounds.endStr);
         const beforePeriodDays = dayArr.filter(d => d.date < bounds.startStr);
 
-        // 1. Calcola sedute consecutive senza aumento carico + eventuale calo recente
+        // 1. Conta sedute consecutive sullo stesso livello senza migliorare né carico né rep/1RM
         let refW = dayArr[0].w;
-        let sessionsNoRaise = 0;
-        let lastRaiseDate = dayArr[0].date;
+        let refSc = dayArr[0].sc;
+        let refReps = dayArr[0].totalReps;
+        let stagnantSessions = 1;
+        let lastProgressDate = dayArr[0].date;
 
         for (let i = 1; i < dayArr.length; i++) {
-            const w = dayArr[i].w;
-            const prevDayW = dayArr[i - 1].w;
-            if (w > refW) {
-                refW = w;
-                sessionsNoRaise = 0;
-                lastRaiseDate = dayArr[i].date;
-            } else if (w > prevDayW && prevDayW < refW * 0.92) {
-                refW = w;
-                sessionsNoRaise = 0;
-                lastRaiseDate = dayArr[i].date;
+            const cur = dayArr[i];
+            const prev = dayArr[i - 1];
+            const weightImproved = cur.w > refW;
+            const repsOr1RMImproved = (cur.w >= refW) && (cur.sc > refSc + 0.1 || cur.totalReps > refReps);
+            const recoveryAfterDrop = (cur.w > prev.w && prev.w < refW * 0.92);
+
+            if (weightImproved || recoveryAfterDrop) {
+                refW = cur.w;
+                refSc = cur.sc;
+                refReps = cur.totalReps;
+                stagnantSessions = 1;
+                lastProgressDate = cur.date;
+            } else if (repsOr1RMImproved) {
+                refSc = Math.max(refSc, cur.sc);
+                refReps = Math.max(refReps, cur.totalReps);
+                stagnantSessions = 1;
+                lastProgressDate = cur.date;
             } else {
-                sessionsNoRaise++;
+                stagnantSessions++;
             }
         }
 
@@ -925,22 +1047,24 @@ function computeOverloadAndStallData(allLogs, periodLogs, bounds) {
             weightDiff = +(latest.w - baseline.w).toFixed(1);
         }
 
-        // Regola Stallo: carico fermo da 3+ sedute oppure in calo
+        // Regola Stallo personalizzabile:
+        // fermo per almeno `stallThreshold` sedute consecutive senza progredire (né peso né rep/1RM),
+        // oppure calo reale di rendimento (1RM in discesa significativa).
         const latestDayAll = dayArr[dayArr.length - 1];
         const prevDayAll = dayArr.length >= 2 ? dayArr[dayArr.length - 2] : null;
-        const isDecliningRecent = !!(prevDayAll && (latestDayAll.w < prevDayAll.w || (latestDayAll.sc < prevDayAll.sc * 0.97)));
-        const isDecliningPeriod = !!(baseline && latest && baseline !== latest && (weightDiff < 0 || pctDiff < -1.5));
-        const isNoRaiseStall = (refW > 0 && sessionsNoRaise >= 3);
+        const isDecliningRecent = !!(prevDayAll && latestDayAll.sc < prevDayAll.sc * 0.97 && latestDayAll.w <= prevDayAll.w);
+        const isDecliningPeriod = !!(baseline && latest && baseline !== latest && pctDiff < -2.0);
+        const isStagnantStall = (refW > 0 && stagnantSessions >= stallThreshold);
 
-        const isStalled = (inRoutine || periodOnly.length > 0) && dayArr.length >= 2 && (isNoRaiseStall || isDecliningPeriod || isDecliningRecent);
+        const isStalled = (inRoutine || periodOnly.length > 0) && dayArr.length >= 2 && (isStagnantStall || isDecliningPeriod || isDecliningRecent);
 
         let stallReason = '';
-        if (isDecliningPeriod || isDecliningRecent) {
+        if (isStagnantStall) {
+            stallReason = `Fermo a ${latestDayAll.w} kg da ${stagnantSessions} sedute (soglia: ${stallThreshold})`;
+        } else if (isDecliningPeriod || isDecliningRecent) {
             stallReason = weightDiff < 0
                 ? `In calo (${weightDiff} kg, ${pctDiff}%)`
                 : `Rendimento in calo (${pctDiff}%)`;
-        } else if (isNoRaiseStall) {
-            stallReason = `Fermo a ${latestDayAll.w} kg da ${sessionsNoRaise} sedute`;
         }
 
         if (isStalled) {
@@ -951,10 +1075,10 @@ function computeOverloadAndStallData(allLogs, periodLogs, bounds) {
                 refW,
                 pctDiff,
                 weightDiff,
-                sessionsNoRaise,
-                lastRaiseDate,
+                stagnantSessions,
+                lastProgressDate,
                 reason: stallReason,
-                isDeclining: isDecliningPeriod || isDecliningRecent,
+                isDeclining: !isStagnantStall && (isDecliningPeriod || isDecliningRecent),
                 inRoutine
             });
         }
@@ -968,6 +1092,7 @@ function computeOverloadAndStallData(allLogs, periodLogs, bounds) {
                 weightDiff,
                 basisText,
                 sessionsCount: periodDays.length,
+                stagnantSessions,
                 isStalled,
                 stallReason,
                 inRoutine
@@ -980,14 +1105,14 @@ function computeOverloadAndStallData(allLogs, periodLogs, bounds) {
     });
 
     progressing.sort((a, b) => (b.pctDiff - a.pctDiff) || (b.weightDiff - a.weightDiff));
-    stalled.sort((a, b) => (b.isDeclining ? 1 : 0) - (a.isDeclining ? 1 : 0) || b.sessionsNoRaise - a.sessionsNoRaise);
+    stalled.sort((a, b) => (b.isDeclining ? 1 : 0) - (a.isDeclining ? 1 : 0) || b.stagnantSessions - a.stagnantSessions);
     allEvaluated.sort((a, b) => b.pctDiff - a.pctDiff);
     prs.sort((a, b) => (b.gain || 0) - (a.gain || 0));
 
     const totalCompare = progressing.length + stalled.length;
     const overloadIndex = totalCompare > 0 ? Math.round((progressing.length / totalCompare) * 100) : 0;
 
-    return { overloadIndex, progressing, stalled, allEvaluated, prs };
+    return { stallThreshold, overloadIndex, progressing, stalled, allEvaluated, prs };
 }
 
 function renderTrainingAnalysisSubpage() {
@@ -1091,11 +1216,75 @@ function renderTrainingAnalysisSubpage() {
         }
     }
 
-    // 2. RADAR STALLO (fermo >= 3 sedute o in calo) + TUTTI GLI ESERCIZI CON % CRESCITA
+    // 2. RADAR STALLO CONFIGURABILE + CRESCITA ESERCIZI
     const container = document.getElementById('report-overload-body');
     if (!container) return;
 
-    const { overloadIndex, progressing, stalled, allEvaluated, prs } = overloadData;
+    const { stallThreshold, overloadIndex, progressing, stalled, allEvaluated, prs } = overloadData;
+    const activePreset = getStallLevelInfoForThreshold(stallThreshold);
+
+    const presetButtonsHtml = STALL_LEVEL_PRESETS.map(p => {
+        const isSelected = stallThreshold === p.value;
+        const btnCls = isSelected
+            ? 'plasma-btn-primary font-black'
+            : 'bg-slate-950/85 border border-slate-800 text-slate-300 hover:border-cyan-400/50 font-bold';
+        return `
+            <button type="button" onclick="setStallThreshold(${p.value})" class="p-2 rounded-xl text-center transition-all ${btnCls}">
+                <div class="text-[10px] leading-tight">${p.label}</div>
+                <div class="text-[9px] ${isSelected ? 'text-cyan-100' : 'text-slate-400'} mt-0.5">${p.range}</div>
+            </button>`;
+    }).join('');
+
+    const guideItemsHtml = STALL_LEVEL_PRESETS.map(p => `
+        <div class="bg-slate-950/85 border border-slate-800/90 rounded-xl p-2.5">
+            <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="text-[11px] font-black ${p.color}">${p.label} <span class="text-slate-500 font-semibold">(${p.exp})</span></span>
+                <span class="text-[10px] font-extrabold text-white bg-slate-900 px-2 py-0.5 rounded-md border border-slate-700">${p.range}</span>
+            </div>
+            <p class="text-[10px] text-slate-300 leading-snug">${p.advice}</p>
+        </div>`).join('');
+
+    const stallConfigHtml = `
+        <div class="plasma-inner-box p-3 rounded-xl border-violet-500/35 mb-4 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                    <div class="text-[10px] font-extrabold text-cyan-400 uppercase tracking-wider"><i class="fas fa-sliders-h mr-1"></i>Soglia Segnalazione Stallo</div>
+                    <div class="text-[10px] text-slate-400 mt-0.5">Segnala dopo <b class="text-white">${stallThreshold} sedute</b> senza migliorare peso o rep</div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" onclick="adjustStallThreshold(-1)" ${stallThreshold <= STALL_THRESHOLD_MIN ? 'disabled' : ''} class="w-8 h-8 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 hover:border-cyan-400 disabled:opacity-35 font-black flex items-center justify-center">
+                        <i class="fas fa-minus text-[10px]"></i>
+                    </button>
+                    <span class="min-w-[2.4rem] text-center text-sm font-black text-cyan-300 bg-slate-950 border border-cyan-500/40 rounded-lg py-1 px-1.5">${stallThreshold}</span>
+                    <button type="button" onclick="adjustStallThreshold(1)" ${stallThreshold >= STALL_THRESHOLD_MAX ? 'disabled' : ''} class="w-8 h-8 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 hover:border-cyan-400 disabled:opacity-35 font-black flex items-center justify-center">
+                        <i class="fas fa-plus text-[10px]"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-1.5">
+                ${presetButtonsHtml}
+            </div>
+
+            <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+                <span class="text-[10px] text-slate-400">Fascia attiva: <b class="${activePreset.color}">${activePreset.label}</b></span>
+                <button type="button" onclick="toggleStallGuide()" class="text-[10px] font-extrabold text-cyan-400 hover:underline flex items-center gap-1">
+                    <i class="fas fa-book-medical"></i> ${reportState.showStallGuide ? 'Nascondi consigli' : 'Consigli ACSM / NSCA'}
+                </button>
+            </div>
+
+            ${reportState.showStallGuide ? `
+            <div class="space-y-2 pt-1">
+                ${guideItemsHtml}
+                <div class="bg-cyan-950/35 border border-cyan-500/35 rounded-xl p-2.5 text-[10px] text-cyan-100 leading-relaxed">
+                    <b class="text-cyan-300"><i class="fas fa-wrench mr-1"></i>Cosa modificare se scatta lo stallo:</b><br>
+                    • <b>Micro-progressione:</b> aggiungi 1–2 rep prima di alzare il carico (regola NSCA <i>2-for-2</i>) oppure usa microcarichi (+1 / +1,25 kg).<br>
+                    • <b>Scarico (Deload):</b> riduci volume o carico del 15–25% per 1 settimana se sei bloccato su più esercizi insieme.<br>
+                    • <b>Variante / Ordine:</b> cambia presa, macchinario o sposta l'esercizio all'inizio della seduta.
+                </div>
+            </div>` : ''}
+        </div>
+    `;
 
     const stallHtml = stalled.length > 0
         ? stalled.map(s => `
@@ -1107,9 +1296,9 @@ function renderTrainingAnalysisSubpage() {
                     </div>
                     <div class="text-[10px] text-slate-300 mt-0.5">${escapeHtml(s.reason)}</div>
                 </div>
-                <span class="text-xs font-black text-rose-400 shrink-0">${s.isDeclining ? (s.pctDiff + '%') : (s.sessionsNoRaise + ' sed.')}</span>
+                <span class="text-xs font-black text-rose-400 shrink-0">${s.isDeclining ? (s.pctDiff + '%') : (s.stagnantSessions + ' sed.')}</span>
             </div>`).join('')
-        : `<div class="text-xs text-emerald-300 bg-emerald-950/35 border border-emerald-500/35 p-3 rounded-xl text-center font-bold"><i class="fas fa-check-circle mr-1"></i>Nessun esercizio in stallo o in calo!</div>`;
+        : `<div class="text-xs text-emerald-300 bg-emerald-950/35 border border-emerald-500/35 p-3 rounded-xl text-center font-bold"><i class="fas fa-check-circle mr-1"></i>Nessun esercizio in stallo (soglia: ${stallThreshold} sedute) o in calo!</div>`;
 
     const allExHtml = allEvaluated.length > 0
         ? allEvaluated.map(e => {
@@ -1147,7 +1336,7 @@ function renderTrainingAnalysisSubpage() {
         : '';
 
     container.innerHTML = `
-        <div class="plasma-inner-box p-3 rounded-xl flex justify-between items-center gap-2 mb-4">
+        <div class="plasma-inner-box p-3 rounded-xl flex justify-between items-center gap-2 mb-3">
             <div>
                 <div class="text-[10px] font-bold text-slate-400 uppercase">Indice Sovraccarico</div>
                 <div class="text-xs text-white mt-0.5"><b class="text-emerald-400">${progressing.length}</b> in crescita • <b class="text-rose-400">${stalled.length}</b> in stallo</div>
@@ -1155,9 +1344,15 @@ function renderTrainingAnalysisSubpage() {
             <span class="text-xs font-black px-2.5 py-1 rounded-full ${overloadIndex >= 60 ? 'bg-emerald-950/80 text-emerald-300 border border-emerald-500/40' : 'bg-amber-950/80 text-amber-300 border border-amber-500/40'}">${overloadIndex}%</span>
         </div>
 
+        ${stallConfigHtml}
+
         <div class="mb-4 space-y-2">
-            <div class="text-[10px] font-black text-rose-400 uppercase tracking-wider"><i class="fas fa-exclamation-triangle mr-1"></i>Segnalazione Stallo (Fermo ≥3 sedute o in calo)</div>
+            <div class="text-[10px] font-black text-rose-400 uppercase tracking-wider"><i class="fas fa-exclamation-triangle mr-1"></i>Segnalazione Stallo (Fermo ≥${stallThreshold} sedute o in calo)</div>
             ${stallHtml}
+            ${stalled.length > 0 ? `
+            <div class="bg-slate-950/75 border border-amber-500/30 rounded-xl p-2.5 text-[10px] text-amber-200/90 leading-snug">
+                <i class="fas fa-lightbulb text-amber-400 mr-1"></i><b>Suggerimento:</b> prova ad aggiungere 1–2 rep prima di salire di peso, usa microcarichi (+1/1,25 kg) oppure valuta una settimana di scarico (-20% volume).
+            </div>` : ''}
         </div>
 
         <div class="mb-4 space-y-2">
@@ -1428,7 +1623,7 @@ function buildShareableTextSummary() {
         txt += `🏆 Top PR: *${pr.name}* — ${pr.maxWeight} kg (1RM: ${pr.oneRM} kg)\n`;
     }
     if (r.overloadData.stalled.length > 0) {
-        txt += `⚠️ In stallo: ${r.overloadData.stalled.slice(0, 3).map(s => s.name).join(', ')}\n`;
+        txt += `⚠️ In stallo (soglia ${r.overloadData.stallThreshold} sed.): ${r.overloadData.stalled.slice(0, 3).map(s => s.name).join(', ')}\n`;
     }
     return txt;
 }
