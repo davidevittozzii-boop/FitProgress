@@ -1,7 +1,8 @@
 // ============================================================================
 // FITPROGRESS — GUIDES.JS (PARTE 1 di 2)
 // Database Scientifico Verificato (ACSM, NSCA, ISSN, AND/DC/ACSM, EFSA,
-// SINU-LARN, WHO, Schoenfeld/Helms), Calcolatori Dinamici & Pagina Guida
+// SINU-LARN, WHO, Schoenfeld/Helms), Calcolatori Frazionali Dettagliati
+// (Sotto-muscoli & Spinta/Tirata) e Pagina Guida
 // ============================================================================
 
 const SCIENCE_GUIDES_DB = [
@@ -224,11 +225,138 @@ const SCIENCE_GUIDES_DB = [
     }
 ];
 
+// Definizione completa dei 9 gruppi principali + 2 gruppi minori con i rispettivi sotto-muscoli
+const VOLUME_GROUP_DEFS = [
+    {
+        id: 'petto',
+        label: 'Petto',
+        isMinor: false,
+        fallbackCat: 'Petto',
+        subMuscles: [
+            { keys: ['front-chest-upper'], label: 'Petto Alto' },
+            { keys: ['front-chest-lower'], label: 'Petto Basso' }
+        ]
+    },
+    {
+        id: 'dorso',
+        label: 'Dorso',
+        isMinor: false,
+        fallbackCat: 'Dorso e Lombari',
+        subMuscles: [
+            { keys: ['back-lats'], label: 'Dorsali' },
+            { keys: ['back-traps'], label: 'Trapezi' },
+            { keys: ['back-lowerback'], label: 'Lombari' }
+        ]
+    },
+    {
+        id: 'spalle',
+        label: 'Spalle',
+        isMinor: false,
+        fallbackCat: 'Spalle',
+        subMuscles: [
+            { keys: ['front-shoulder'], label: 'Spalle Ant/Lat' },
+            { keys: ['back-shoulder'], label: 'Spalle Post.' }
+        ]
+    },
+    {
+        id: 'bicipiti',
+        label: 'Bicipiti',
+        isMinor: false,
+        fallbackCat: null,
+        subMuscles: [
+            { keys: ['front-biceps'], label: 'Bicipiti' }
+        ]
+    },
+    {
+        id: 'tricipiti',
+        label: 'Tricipiti',
+        isMinor: false,
+        fallbackCat: null,
+        subMuscles: [
+            { keys: ['back-triceps'], label: 'Tricipiti' }
+        ]
+    },
+    {
+        id: 'quadricipiti',
+        label: 'Quadricipiti',
+        isMinor: false,
+        fallbackCat: null,
+        subMuscles: [
+            { keys: ['front-quads'], label: 'Quadricipiti' }
+        ]
+    },
+    {
+        id: 'femorali_glutei',
+        label: 'Femorali & Glutei',
+        isMinor: false,
+        fallbackCat: null,
+        subMuscles: [
+            { keys: ['back-hamstrings'], label: 'Femorali' },
+            { keys: ['back-glutes'], label: 'Glutei' }
+        ]
+    },
+    {
+        id: 'polpacci',
+        label: 'Polpacci',
+        isMinor: false,
+        fallbackCat: null,
+        subMuscles: [
+            { keys: ['front-calves', 'back-calves'], label: 'Polpacci' }
+        ]
+    },
+    {
+        id: 'addome',
+        label: 'Addome',
+        isMinor: false,
+        fallbackCat: 'Addome e Core',
+        subMuscles: [
+            { keys: ['front-abs'], label: 'Addome Alto' },
+            { keys: ['front-abs-lower'], label: 'Addome Basso' },
+            { keys: ['front-obliques'], label: 'Obliqui' }
+        ]
+    },
+    {
+        id: 'adduttori',
+        label: 'Adduttori',
+        isMinor: true,
+        fallbackCat: null,
+        subMuscles: [
+            { keys: ['front-adductors'], label: 'Adduttori' }
+        ]
+    },
+    {
+        id: 'avambracci',
+        label: 'Avambracci',
+        isMinor: true,
+        fallbackCat: null,
+        subMuscles: [
+            { keys: ['front-forearm'], label: 'Avambracci' }
+        ]
+    }
+];
+
+const PUSH_SUBMUSCLES = [
+    { keys: ['front-chest-upper'], label: 'Petto Alto' },
+    { keys: ['front-chest-lower'], label: 'Petto Basso' },
+    { keys: ['front-shoulder'], label: 'Spalle Ant/Lat' }
+];
+
+const PULL_SUBMUSCLES = [
+    { keys: ['back-lats'], label: 'Dorsali' },
+    { keys: ['back-traps'], label: 'Trapezi' },
+    { keys: ['back-lowerback'], label: 'Lombari' },
+    { keys: ['back-shoulder'], label: 'Spalle Post.' }
+];
+
 let scienceGuideState = {
     category: 'Tutti',
     query: '',
     openBoxes: {}
 };
+
+// Cache ultimo calcolo per aprire istantaneamente le sottoschede dettaglio
+let lastRoutineVolumeData = null;
+let lastReportVolumeData = null;
 
 // ==================== HELPER SICURI ====================
 function gSafeEsc(str) {
@@ -247,9 +375,16 @@ function gGetProfile() {
     return gParseJSON(localStorage.getItem('user_profile'), {});
 }
 
+function getVolumeGroupById(groupId) {
+    return VOLUME_GROUP_DEFS.find(g => g.id === groupId) || null;
+}
+
 function formatSetCount(val) {
-    const rounded = Math.round((Number(val) || 0) * 10) / 10;
-    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace('.', ',');
+    const rounded = Math.round((Number(val) || 0) * 100) / 100;
+    if (Math.abs(rounded - Math.round(rounded)) < 0.01) return String(Math.round(rounded));
+    const oneDec = Math.round(rounded * 10) / 10;
+    if (Math.abs(rounded - oneDec) < 0.01) return oneDec.toFixed(1).replace('.', ',');
+    return rounded.toFixed(2).replace('.', ',');
 }
 
 function toggleGuideInlineBox(boxId) {
@@ -293,7 +428,7 @@ function getDynamicHydrationTarget(dateStr = null) {
     };
 }
 
-// ==================== ANALISI VOLUME FRAZIONALE & MULTIARTICOLARI ====================
+// ==================== ANALISI VOLUME FRAZIONALE, SOTTO-MUSCOLI & SPINTA/TIRATA ====================
 function isHeavyCompoundExercise(exName) {
     const n = String(exName || '').toLowerCase();
     const keywords = [
@@ -321,77 +456,170 @@ function getFractionalSetFactor(score) {
     return 0;
 }
 
+function getSubMuscleScore(musclesObj, keys) {
+    let best = 0;
+    (keys || []).forEach(k => {
+        const sc = Number(musclesObj[k]) || 0;
+        if (sc > best) best = sc;
+    });
+    return best;
+}
+
 function createEmptyVolumeBuckets() {
+    const totals = {};
+    const details = {};
+    const subTotals = {};
+
+    VOLUME_GROUP_DEFS.forEach(def => {
+        totals[def.id] = 0;
+        details[def.id] = [];
+        subTotals[def.id] = {};
+        def.subMuscles.forEach(sm => {
+            subTotals[def.id][sm.label] = 0;
+        });
+    });
+
     return {
-        groups: {
-            Petto: 0,
-            Dorso: 0,
-            Spalle: 0,
-            Bicipiti: 0,
-            Tricipiti: 0,
-            Quadricipiti: 0,
-            'Femorali & Glutei': 0,
-            Polpacci: 0,
-            Addome: 0
-        },
-        extras: {
-            Adduttori: 0,
-            Avambracci: 0
-        },
+        totals,
+        details,
+        subTotals,
         pushSets: 0,
-        pullSets: 0
+        pullSets: 0,
+        pushItems: [],
+        pullItems: []
     };
 }
 
-function accumulateMuscleSets(buckets, musclesObj, categoryName, sets) {
+function accumulateMuscleSets(buckets, musclesObj, categoryName, sets, exName, contextLabel) {
     const s = parseFloat(sets) || 0;
     if (s <= 0) return;
 
     const m = musclesObj || {};
     const hasM = Object.keys(m).length > 0;
+    const cleanName = exName || 'Esercizio';
+    const ctxLbl = contextLabel || '';
 
     if (hasM) {
-        const chestScore = Math.max(m['front-chest-upper'] || 0, m['front-chest-lower'] || 0);
-        const backScore = Math.max(m['back-lats'] || 0, m['back-traps'] || 0, m['back-lowerback'] || 0);
-        const shScore = Math.max(m['front-shoulder'] || 0, m['back-shoulder'] || 0);
-        const bicepsScore = m['front-biceps'] || 0;
-        const tricepsScore = m['back-triceps'] || 0;
-        const quadsScore = m['front-quads'] || 0;
-        const postLegScore = Math.max(m['back-hamstrings'] || 0, m['back-glutes'] || 0);
-        const calvesScore = Math.max(m['front-calves'] || 0, m['back-calves'] || 0);
-        const absScore = Math.max(m['front-abs'] || 0, m['front-abs-lower'] || 0, m['front-obliques'] || 0);
-        const adductorsScore = m['front-adductors'] || 0;
-        const forearmsScore = m['front-forearm'] || 0;
+        VOLUME_GROUP_DEFS.forEach(def => {
+            let maxScore = 0;
+            const subHits = [];
 
-        buckets.groups.Petto += s * getFractionalSetFactor(chestScore);
-        buckets.groups.Dorso += s * getFractionalSetFactor(backScore);
-        buckets.groups.Spalle += s * getFractionalSetFactor(shScore);
-        buckets.groups.Bicipiti += s * getFractionalSetFactor(bicepsScore);
-        buckets.groups.Tricipiti += s * getFractionalSetFactor(tricepsScore);
-        buckets.groups.Quadricipiti += s * getFractionalSetFactor(quadsScore);
-        buckets.groups['Femorali & Glutei'] += s * getFractionalSetFactor(postLegScore);
-        buckets.groups.Polpacci += s * getFractionalSetFactor(calvesScore);
-        buckets.groups.Addome += s * getFractionalSetFactor(absScore);
+            def.subMuscles.forEach(sm => {
+                const sc = getSubMuscleScore(m, sm.keys);
+                if (sc > 0) {
+                    if (sc > maxScore) maxScore = sc;
+                    subHits.push({ label: sm.label, intensity: sc });
+                    buckets.subTotals[def.id][sm.label] = (buckets.subTotals[def.id][sm.label] || 0) + (s * getFractionalSetFactor(sc));
+                }
+            });
 
-        buckets.extras.Adduttori += s * getFractionalSetFactor(adductorsScore);
-        buckets.extras.Avambracci += s * getFractionalSetFactor(forearmsScore);
+            if (maxScore > 0) {
+                const factor = getFractionalSetFactor(maxScore);
+                const effSets = s * factor;
+                buckets.totals[def.id] += effSets;
+                buckets.details[def.id].push({
+                    exName: cleanName,
+                    contextLabel: ctxLbl,
+                    rawSets: s,
+                    effectiveSets: effSets,
+                    maxIntensity: maxScore,
+                    factor,
+                    subHits
+                });
+            }
+        });
 
-        if (chestScore >= 2 || (m['front-shoulder'] || 0) >= 2) buckets.pushSets += s;
-        if (backScore >= 2 || (m['back-shoulder'] || 0) >= 2) buckets.pullSets += s;
+        // Calcolo Spinta (Push)
+        const pushHits = [];
+        let maxPush = 0;
+        PUSH_SUBMUSCLES.forEach(sm => {
+            const sc = getSubMuscleScore(m, sm.keys);
+            if (sc > 0) {
+                if (sc > maxPush) maxPush = sc;
+                pushHits.push({ label: sm.label, intensity: sc });
+            }
+        });
+        if (maxPush >= 2) {
+            buckets.pushSets += s;
+            buckets.pushItems.push({
+                exName: cleanName,
+                contextLabel: ctxLbl,
+                sets: s,
+                maxIntensity: maxPush,
+                hits: pushHits
+            });
+        }
+
+        // Calcolo Tirata (Pull)
+        const pullHits = [];
+        let maxPull = 0;
+        PULL_SUBMUSCLES.forEach(sm => {
+            const sc = getSubMuscleScore(m, sm.keys);
+            if (sc > 0) {
+                if (sc > maxPull) maxPull = sc;
+                pullHits.push({ label: sm.label, intensity: sc });
+            }
+        });
+        if (maxPull >= 2) {
+            buckets.pullSets += s;
+            buckets.pullItems.push({
+                exName: cleanName,
+                contextLabel: ctxLbl,
+                sets: s,
+                maxIntensity: maxPull,
+                hits: pullHits
+            });
+        }
     } else {
-        if (categoryName === 'Petto') { buckets.groups.Petto += s; buckets.pushSets += s; }
-        else if (categoryName === 'Dorso e Lombari') { buckets.groups.Dorso += s; buckets.pullSets += s; }
-        else if (categoryName === 'Spalle') { buckets.groups.Spalle += s; buckets.pushSets += s; }
-        else if (categoryName === 'Gambe') {
-            buckets.groups.Quadricipiti += s * 0.5;
-            buckets.groups['Femorali & Glutei'] += s * 0.5;
+        // Fallback per esercizi personalizzati senza mappa muscoli
+        const pushFallback = (groupId, factor, intensity, hitLabel) => {
+            const eff = s * factor;
+            buckets.totals[groupId] += eff;
+            buckets.details[groupId].push({
+                exName: cleanName,
+                contextLabel: ctxLbl,
+                rawSets: s,
+                effectiveSets: eff,
+                maxIntensity: intensity,
+                factor,
+                subHits: [{ label: hitLabel, intensity }]
+            });
+        };
+
+        if (categoryName === 'Petto') {
+            pushFallback('petto', 1, 3, 'Petto (generico)');
+            buckets.pushSets += s;
+            buckets.pushItems.push({ exName: cleanName, contextLabel: ctxLbl, sets: s, maxIntensity: 3, hits: [{ label: 'Petto', intensity: 3 }] });
+        } else if (categoryName === 'Dorso e Lombari') {
+            pushFallback('dorso', 1, 3, 'Dorso (generico)');
+            buckets.pullSets += s;
+            buckets.pullItems.push({ exName: cleanName, contextLabel: ctxLbl, sets: s, maxIntensity: 3, hits: [{ label: 'Dorso', intensity: 3 }] });
+        } else if (categoryName === 'Spalle') {
+            pushFallback('spalle', 1, 3, 'Spalle (generico)');
+            buckets.pushSets += s;
+            buckets.pushItems.push({ exName: cleanName, contextLabel: ctxLbl, sets: s, maxIntensity: 3, hits: [{ label: 'Spalle', intensity: 3 }] });
+        } else if (categoryName === 'Gambe') {
+            pushFallback('quadricipiti', 0.5, 2, 'Gambe (generico)');
+            pushFallback('femorali_glutei', 0.5, 2, 'Gambe (generico)');
         } else if (categoryName === 'Braccia') {
-            buckets.groups.Bicipiti += s * 0.5;
-            buckets.groups.Tricipiti += s * 0.5;
+            pushFallback('bicipiti', 0.5, 2, 'Braccia (generico)');
+            pushFallback('tricipiti', 0.5, 2, 'Braccia (generico)');
         } else if (categoryName === 'Addome e Core') {
-            buckets.groups.Addome += s;
+            pushFallback('addome', 1, 3, 'Addome (generico)');
         }
     }
+}
+
+function finalizeVolumeBuckets(buckets) {
+    Object.keys(buckets.totals).forEach(k => {
+        buckets.totals[k] = Math.round(buckets.totals[k] * 100) / 100;
+    });
+    Object.keys(buckets.subTotals).forEach(gId => {
+        Object.keys(buckets.subTotals[gId]).forEach(smLbl => {
+            buckets.subTotals[gId][smLbl] = Math.round(buckets.subTotals[gId][smLbl] * 100) / 100;
+        });
+    });
+    return buckets;
 }
 
 function computeRoutineWeeklyVolume() {
@@ -399,10 +627,17 @@ function computeRoutineWeeklyVolume() {
     let totalExercises = 0;
 
     if (typeof currentRoutine === 'undefined' || !currentRoutine || !currentRoutine.days) {
-        return { ...buckets, totalExercises };
+        return { ...buckets, totalExercises, sourceLabel: 'Scheda Attiva' };
     }
 
-    Object.values(currentRoutine.days).forEach(day => {
+    const dayKeys = typeof getSortedDayKeys === 'function'
+        ? getSortedDayKeys(currentRoutine.days)
+        : Object.keys(currentRoutine.days);
+
+    dayKeys.forEach(dk => {
+        const day = currentRoutine.days[dk];
+        if (!day) return;
+        const dayTitle = day.title || dk;
         (day.exercises || []).forEach(ex => {
             if (ex.deletedFromRoutine || ex.isSwapSub) return;
             totalExercises++;
@@ -411,21 +646,47 @@ function computeRoutineWeeklyVolume() {
 
             const m = typeof getExerciseMusclesResolved === 'function' ? getExerciseMusclesResolved(ex) : (ex.muscles || {});
             const cat = typeof getExerciseCategoryName === 'function' ? getExerciseCategoryName(ex.name) : 'Personalizzato';
-            accumulateMuscleSets(buckets, m, cat, sets);
+            accumulateMuscleSets(buckets, m, cat, sets, ex.name, dayTitle);
         });
     });
 
-    Object.keys(buckets.groups).forEach(k => { buckets.groups[k] = Math.round(buckets.groups[k] * 10) / 10; });
-    Object.keys(buckets.extras).forEach(k => { buckets.extras[k] = Math.round(buckets.extras[k] * 10) / 10; });
-    return { ...buckets, totalExercises };
+    finalizeVolumeBuckets(buckets);
+    const result = {
+        ...buckets,
+        totalExercises,
+        sourceLabel: currentRoutine.name ? `Scheda: ${currentRoutine.name}` : 'Scheda Attiva'
+    };
+    lastRoutineVolumeData = result;
+    return result;
 }
 
 function computePeriodWeeklyVolumeAndBalance(periodLogs, bounds) {
     const buckets = createEmptyVolumeBuckets();
 
+    // Aggrega per esercizio nel periodo così la sottoscheda dettaglio resta ordinata e pulita
+    const byExercise = {};
     (periodLogs || []).forEach(l => {
-        accumulateMuscleSets(buckets, l.muscles || {}, l.category || 'Personalizzato', l.sets);
+        const key = l.name || 'Esercizio';
+        if (!byExercise[key]) {
+            byExercise[key] = {
+                name: key,
+                muscles: l.muscles || {},
+                category: l.category || 'Personalizzato',
+                sets: 0,
+                dates: new Set()
+            };
+        }
+        byExercise[key].sets += parseFloat(l.sets) || 0;
+        if (l.date) byExercise[key].dates.add(l.date);
     });
+
+    Object.values(byExercise).forEach(item => {
+        const sedCount = item.dates.size;
+        const ctx = `${sedCount} ${sedCount === 1 ? 'seduta' : 'sedute'}`;
+        accumulateMuscleSets(buckets, item.muscles, item.category, item.sets, item.name, ctx);
+    });
+
+    finalizeVolumeBuckets(buckets);
 
     let spanDays = 7;
     if (bounds && bounds.startStr && bounds.endStr && typeof parseLocalYMD === 'function' && bounds.endStr >= bounds.startStr) {
@@ -433,28 +694,24 @@ function computePeriodWeeklyVolumeAndBalance(periodLogs, bounds) {
     }
     const weeks = spanDays / 7;
 
-    const weeklyGroups = {};
-    Object.entries(buckets.groups).forEach(([k, v]) => {
-        weeklyGroups[k] = +(v / weeks).toFixed(1);
-    });
-
-    const weeklyExtras = {};
-    Object.entries(buckets.extras).forEach(([k, v]) => {
-        weeklyExtras[k] = +(v / weeks).toFixed(1);
+    const weeklyTotals = {};
+    Object.entries(buckets.totals).forEach(([k, v]) => {
+        weeklyTotals[k] = +(v / weeks).toFixed(1);
     });
 
     const pushPullRatio = buckets.pullSets > 0
         ? +(buckets.pushSets / buckets.pullSets).toFixed(2)
         : (buckets.pushSets > 0 ? 9.9 : 1.0);
 
-    return {
-        weeklyGroups,
-        weeklyExtras,
+    const result = {
+        ...buckets,
+        weeklyTotals,
         weeks: +weeks.toFixed(1),
-        pushSets: buckets.pushSets,
-        pullSets: buckets.pullSets,
-        pushPullRatio
+        pushPullRatio,
+        sourceLabel: bounds && bounds.label ? `Periodo: ${bounds.label}` : 'Analisi Periodo'
     };
+    lastReportVolumeData = result;
+    return result;
 }
 
 // ==================== SCHEDE VERIFICATE INTEGRATORI & ALCOL ====================
@@ -644,9 +901,291 @@ function renderScienceGuideCards() {
 }
 // ============================================================================
 // FITPROGRESS — GUIDES.JS (PARTE 2 di 2)
-// Aggancio Contestuale & Smart Tips su tutte le 8 Sezioni dell'App:
-// Profilo, Dati Personali, Scheda, Warm-up, DOMS, Progressi, Dieta & Report
+// Sottoschede Interattive (Dettaglio Singolo Muscolo & Spinta vs Tirata) +
+// Aggancio Contestuale su Profilo, Dati, Scheda, Warm-up, DOMS, Progressi, Dieta & Report
 // ============================================================================
+
+// ==================== SOTTOSCHEDA DETTAGLIO MUSCOLO & SPINTA/TIRATA ====================
+function ensureVolumeDetailSubpage() {
+    if (document.getElementById('subpage-volume-detail')) return;
+
+    const subpage = document.createElement('div');
+    subpage.id = 'subpage-volume-detail';
+    subpage.className = 'app-subpage';
+    subpage.style.zIndex = '120';
+    subpage.innerHTML = `
+        <div class="app-subpage-header">
+            <div class="flex items-center gap-3 min-w-0">
+                <button onclick="closeSubpage('subpage-volume-detail')" class="w-9 h-9 rounded-xl plasma-btn-ghost flex items-center justify-center shrink-0">
+                    <i class="fas fa-arrow-left text-sm"></i>
+                </button>
+                <div class="min-w-0">
+                    <h2 id="vd-header-title" class="text-base font-black plasma-text-gradient truncate">Dettaglio Volume</h2>
+                    <p id="vd-header-subtitle" class="text-[10px] text-slate-400 truncate">Analisi serie e intensità</p>
+                </div>
+            </div>
+        </div>
+        <div class="app-subpage-body">
+            <div id="vd-page-body" class="max-w-md mx-auto space-y-4"></div>
+        </div>
+    `;
+    document.body.appendChild(subpage);
+}
+
+function getIntensityPillHtml(label, intensity) {
+    const sc = Number(intensity) || 1;
+    let cls = 'bg-yellow-500/15 text-yellow-200 border-yellow-400/35';
+    if (sc >= 3) cls = 'bg-rose-500/20 text-rose-200 border-rose-400/45';
+    else if (sc === 2) cls = 'bg-amber-500/20 text-amber-200 border-amber-400/45';
+    return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[9px] font-extrabold ${cls}">${gSafeEsc(label)} <span class="opacity-85">• Int. ${sc}</span></span>`;
+}
+
+function getVolumeStatusMeta(sets) {
+    const s = Number(sets) || 0;
+    if (s <= 0) return { tag: 'Non attivo', cls: 'border-slate-700 text-slate-400 bg-slate-900/90' };
+    if (s < 6) return { tag: 'Basso', cls: 'border-amber-500/45 text-amber-300 bg-amber-950/50' };
+    if (s < 10) return { tag: 'Base', cls: 'border-cyan-500/45 text-cyan-300 bg-cyan-950/50' };
+    if (s <= 20) return { tag: 'Ottimale', cls: 'border-emerald-500/45 text-emerald-300 bg-emerald-950/50' };
+    return { tag: 'Alto', cls: 'border-rose-500/45 text-rose-300 bg-rose-950/50' };
+}
+
+function openVolumeMuscleDetail(source, groupId) {
+    ensureVolumeDetailSubpage();
+
+    let data = null;
+    if (source === 'report') {
+        data = lastReportVolumeData;
+    } else {
+        data = lastRoutineVolumeData || computeRoutineWeeklyVolume();
+    }
+
+    const def = getVolumeGroupById(groupId);
+    if (!data || !def) return;
+
+    const isReport = source === 'report';
+    const totalEffective = data.totals[groupId] || 0;
+    const weeklyAvg = isReport ? ((data.weeklyTotals && data.weeklyTotals[groupId]) || 0) : totalEffective;
+    const status = getVolumeStatusMeta(weeklyAvg);
+    const items = (data.details && data.details[groupId]) ? [...data.details[groupId]] : [];
+    items.sort((a, b) => (b.maxIntensity - a.maxIntensity) || (b.effectiveSets - a.effectiveSets));
+
+    const titleEl = document.getElementById('vd-header-title');
+    const subEl = document.getElementById('vd-header-subtitle');
+    const bodyEl = document.getElementById('vd-page-body');
+    if (titleEl) titleEl.innerText = def.label;
+    if (subEl) subEl.innerText = data.sourceLabel || 'Dettaglio serie';
+    if (!bodyEl) return;
+
+    // Pillole di navigazione rapida tra tutti i gruppi muscolari
+    const quickPillsHtml = VOLUME_GROUP_DEFS.map(g => {
+        const active = g.id === groupId;
+        const val = isReport ? ((data.weeklyTotals && data.weeklyTotals[g.id]) || 0) : (data.totals[g.id] || 0);
+        return `
+            <button type="button" onclick="openVolumeMuscleDetail('${source}', '${g.id}')" class="px-2.5 py-1.5 rounded-xl text-[10px] shrink-0 transition-all ${active ? 'plasma-btn-primary font-black' : 'plasma-btn-ghost font-bold'}">
+                ${gSafeEsc(g.label)} <span class="opacity-80">(${formatSetCount(val)})</span>
+            </button>`;
+    }).join('');
+
+    // Sotto-muscoli (es. Petto Alto vs Petto Basso, Dorsali / Trapezi / Lombari, Femorali vs Glutei)
+    const subMap = (data.subTotals && data.subTotals[groupId]) || {};
+    const subRows = def.subMuscles.map(sm => {
+        const rawVal = subMap[sm.label] || 0;
+        const dispVal = isReport && data.weeks > 0 ? +(rawVal / data.weeks).toFixed(1) : rawVal;
+        return { label: sm.label, rawVal, dispVal };
+    });
+    const maxSubVal = Math.max(1, ...subRows.map(r => r.dispVal));
+
+    const subMusclesHtml = subRows.map(r => {
+        const pct = Math.min(100, Math.round((r.dispVal / maxSubVal) * 100));
+        return `
+            <div class="space-y-1">
+                <div class="flex justify-between items-center text-[11px]">
+                    <span class="font-bold text-slate-200">${gSafeEsc(r.label)}</span>
+                    <span class="font-black text-cyan-300">${formatSetCount(r.dispVal)} ${isReport ? 'serie/sett' : 'serie'}${isReport ? ` <span class="text-[9px] text-slate-400 font-normal">(${formatSetCount(r.rawVal)} tot.)</span>` : ''}</span>
+                </div>
+                <div class="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+                    <div class="h-full rounded-full bg-gradient-to-r from-violet-500 to-cyan-400" style="width:${r.dispVal > 0 ? Math.max(8, pct) : 0}%"></div>
+                </div>
+            </div>`;
+    }).join('');
+
+    // Lista esercizi che attivano il gruppo muscolare
+    let exListHtml = '';
+    if (items.length === 0) {
+        exListHtml = `<div class="plasma-inner-box rounded-xl p-5 text-center text-xs text-slate-400">Nessun esercizio attiva <b>${gSafeEsc(def.label)}</b> ${isReport ? 'in questo periodo' : 'nella scheda attuale'}.</div>`;
+    } else {
+        exListHtml = items.map(it => {
+            const pctFactor = Math.round((it.factor || 0) * 100);
+            const subBadges = (it.subHits || []).map(h => getIntensityPillHtml(h.label, h.intensity)).join(' ');
+            const roleText = it.maxIntensity >= 3 ? 'Primario (100%)' : (it.maxIntensity === 2 ? 'Sinergista (50%)' : 'Lieve (25%)');
+            return `
+                <div class="plasma-inner-box rounded-xl p-3 space-y-2">
+                    <div class="flex justify-between items-start gap-2">
+                        <div class="min-w-0">
+                            <div class="text-xs font-black text-white leading-snug">${gSafeEsc(it.exName)}</div>
+                            <div class="text-[10px] text-slate-400 mt-0.5">${gSafeEsc(it.contextLabel)} • <span class="text-slate-300 font-semibold">${roleText}</span></div>
+                        </div>
+                        <div class="text-right shrink-0">
+                            <div class="text-xs font-black text-cyan-300">+${formatSetCount(it.effectiveSets)} serie</div>
+                            <div class="text-[9px] text-slate-400">${formatSetCount(it.rawSets)} × ${pctFactor}%</div>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80">${subBadges}</div>
+                </div>`;
+        }).join('');
+    }
+
+    bodyEl.innerHTML = `
+        <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">${quickPillsHtml}</div>
+
+        <div class="plasma-card-cyan rounded-2xl p-4 space-y-3">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <div class="text-[10px] font-extrabold text-cyan-400 uppercase tracking-wider">${def.isMinor ? 'Gruppo Secondario' : 'Gruppo Muscolare'}</div>
+                    <div class="text-2xl font-black text-white mt-0.5">${formatSetCount(weeklyAvg)} <span class="text-xs font-bold text-slate-300">${isReport ? 'serie / settimana' : 'serie effettive'}</span></div>
+                    ${isReport ? `<div class="text-[10px] text-slate-400 mt-0.5">Totale nel periodo: <b class="text-white">${formatSetCount(totalEffective)} serie</b> su ${data.weeks} sett.</div>` : ''}
+                </div>
+                <span class="text-[10px] font-black uppercase px-2.5 py-1 rounded-full border ${status.cls} shrink-0">${status.tag}</span>
+            </div>
+
+            <div class="plasma-inner-box rounded-xl p-3 space-y-2.5">
+                <div class="text-[10px] font-extrabold text-violet-300 uppercase tracking-wider">Ripartizione Sotto-Muscoli</div>
+                ${subMusclesHtml}
+            </div>
+        </div>
+
+        <div class="plasma-card rounded-2xl p-4 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+                <span class="text-[10px] font-extrabold text-cyan-400 uppercase tracking-wider">
+                    <i class="fas fa-dumbbell mr-1"></i>Esercizi che attivano ${gSafeEsc(def.label)}
+                </span>
+                <span class="text-[10px] text-slate-400 font-bold">${items.length} ${items.length === 1 ? 'voce' : 'voci'}</span>
+            </div>
+            <div class="space-y-2">${exListHtml}</div>
+            <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 text-[9.5px] text-slate-400 leading-snug">
+                <b>Legenda intensità:</b> <span class="text-rose-300 font-bold">Int. 3</span> = primario (100% serie) • <span class="text-amber-300 font-bold">Int. 2</span> = sinergista medio (50%) • <span class="text-yellow-200 font-bold">Int. 1</span> = coinvolgimento lieve (25%).
+            </div>
+        </div>
+    `;
+
+    if (typeof openSubpage === 'function') openSubpage('subpage-volume-detail');
+}
+
+function openPushPullDetail(source) {
+    ensureVolumeDetailSubpage();
+
+    let data = null;
+    if (source === 'report') {
+        data = lastReportVolumeData;
+    } else {
+        data = lastRoutineVolumeData || computeRoutineWeeklyVolume();
+    }
+    if (!data) return;
+
+    const titleEl = document.getElementById('vd-header-title');
+    const subEl = document.getElementById('vd-header-subtitle');
+    const bodyEl = document.getElementById('vd-page-body');
+    if (titleEl) titleEl.innerText = 'Spinta vs Tirata';
+    if (subEl) subEl.innerText = data.sourceLabel || 'Confronto esercizi';
+    if (!bodyEl) return;
+
+    const pushSets = data.pushSets || 0;
+    const pullSets = data.pullSets || 0;
+    const totalPP = pushSets + pullSets;
+    const pushPct = totalPP > 0 ? Math.round((pushSets / totalPP) * 100) : 50;
+    const pullPct = totalPP > 0 ? (100 - pushPct) : 50;
+    const ratio = pullSets > 0 ? +(pushSets / pullSets).toFixed(2) : (pushSets > 0 ? 9.9 : 1.0);
+    const ratioDisplay = pullSets > 0 ? `${ratio}:1` : (pushSets > 0 ? 'Solo Spinta' : 'N/D');
+
+    let verdictCls = 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200';
+    let verdictText = 'Equilibrio Spinta/Tirata ideale (vicino a 1:1): ottimo supporto per salute della spalla e postura (NSCA).';
+    if (totalPP === 0) {
+        verdictCls = 'border-slate-700 bg-slate-900/70 text-slate-300';
+        verdictText = 'Nessuna serie di Spinta o Tirata trovata.';
+    } else if (ratio > 1.35) {
+        verdictCls = 'border-amber-500/45 bg-amber-950/35 text-amber-200';
+        verdictText = 'Prevalenza di Spinta: per proteggere la cuffia dei rotatori aggiungi rematori, pulley, lat machine o deltoidi posteriori (Face Pull / Rear Delt).';
+    } else if (ratio < 0.7 && pushSets > 0) {
+        verdictCls = 'border-cyan-500/45 bg-cyan-950/35 text-cyan-200';
+        verdictText = 'Prevalenza di Tirata: molto protettivo per spalle e postura; se desideri più focus su petto/spalle anteriori puoi aggiungere serie di spinta.';
+    }
+
+    const renderColItems = (list, accentColor) => {
+        if (!list || list.length === 0) {
+            return `<div class="plasma-inner-box rounded-xl p-3 text-center text-[10px] text-slate-500 italic">Nessun esercizio</div>`;
+        }
+        return list.map(it => {
+            const hitTags = (it.hits || []).map(h => {
+                const sc = Number(h.intensity) || 1;
+                const dotCls = sc >= 3 ? 'text-rose-300' : (sc === 2 ? 'text-amber-300' : 'text-yellow-200');
+                return `<div class="text-[9px] text-slate-300 leading-tight">• ${gSafeEsc(h.label)} <span class="font-black ${dotCls}">(Int. ${sc})</span></div>`;
+            }).join('');
+
+            return `
+                <div class="plasma-inner-box rounded-xl p-2.5 space-y-1.5">
+                    <div class="text-[11px] font-black text-white leading-snug break-words">${gSafeEsc(it.exName)}</div>
+                    <div class="flex items-center justify-between gap-1 text-[9.5px]">
+                        <span class="text-slate-400 truncate">${gSafeEsc(it.contextLabel)}</span>
+                        <span class="font-black ${accentColor} shrink-0">${formatSetCount(it.sets)} serie</span>
+                    </div>
+                    <div class="pt-1 border-t border-slate-800/80 space-y-0.5">${hitTags}</div>
+                </div>`;
+        }).join('');
+    };
+
+    bodyEl.innerHTML = `
+        <div class="plasma-card-cyan rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+                <div>
+                    <div class="text-[10px] font-extrabold text-cyan-400 uppercase tracking-wider">Bilanciamento Spinta / Tirata</div>
+                    <div class="text-xl font-black text-white mt-0.5">${formatSetCount(pushSets)} <span class="text-xs font-normal text-slate-400">vs</span> ${formatSetCount(pullSets)} <span class="text-xs font-bold text-slate-300">serie</span></div>
+                </div>
+                <span class="text-xs font-black px-3 py-1 rounded-full bg-slate-950/90 border border-cyan-400/45 text-cyan-300">${ratioDisplay}</span>
+            </div>
+
+            <div class="space-y-1">
+                <div class="flex justify-between text-[10px] font-extrabold">
+                    <span class="text-orange-300">Spinta ${pushPct}%</span>
+                    <span class="text-emerald-300">Tirata ${pullPct}%</span>
+                </div>
+                <div class="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800 flex">
+                    <div class="h-full bg-gradient-to-r from-orange-500 to-fuchsia-500" style="width:${pushPct}%"></div>
+                    <div class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400" style="width:${pullPct}%"></div>
+                </div>
+            </div>
+
+            <div class="rounded-xl border p-2.5 text-[10.5px] leading-snug ${verdictCls}">
+                <i class="fas fa-scale-balanced mr-1"></i>${verdictText}
+            </div>
+        </div>
+
+        <!-- DUE COLONNE AFFIANCATE: SINISTRA SPINTA | DESTRA TIRATA -->
+        <div class="grid grid-cols-2 gap-2.5 items-start">
+            <div class="plasma-card rounded-2xl p-2.5 space-y-2 border-orange-500/30">
+                <div class="flex items-center justify-between gap-1 border-b border-slate-800 pb-2">
+                    <span class="text-[10px] font-black text-orange-300 uppercase tracking-wider"><i class="fas fa-arrow-up mr-1"></i>Spinta</span>
+                    <span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-300 border border-orange-400/35">${formatSetCount(pushSets)}</span>
+                </div>
+                <div class="space-y-2">${renderColItems(data.pushItems, 'text-orange-300')}</div>
+            </div>
+
+            <div class="plasma-card rounded-2xl p-2.5 space-y-2 border-emerald-500/30">
+                <div class="flex items-center justify-between gap-1 border-b border-slate-800 pb-2">
+                    <span class="text-[10px] font-black text-emerald-300 uppercase tracking-wider"><i class="fas fa-arrow-down mr-1"></i>Tirata</span>
+                    <span class="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/35">${formatSetCount(pullSets)}</span>
+                </div>
+                <div class="space-y-2">${renderColItems(data.pullItems, 'text-emerald-300')}</div>
+            </div>
+        </div>
+
+        <div class="plasma-inner-box rounded-xl p-3 text-[9.5px] text-slate-400 leading-relaxed">
+            <i class="fas fa-info-circle text-cyan-400 mr-1"></i>
+            <b>Criterio di inclusione:</b> a sinistra compaiono gli esercizi con intensità 2 o 3 su <i>Petto</i> o <i>Spalle Ant/Lat</i>; a destra quelli con intensità 2 o 3 su <i>Dorso</i> o <i>Spalle Post.</i> (esercizi misti come le Alzate Laterali compaiono in entrambe le colonne con la rispettiva intensità).
+        </div>
+    `;
+
+    if (typeof openSubpage === 'function') openSubpage('subpage-volume-detail');
+}
 
 // ==================== 1. PROFILO: VOCE MENU "GUIDA FITNESS & DIETA" ====================
 function injectProfileGuideMenuRow() {
@@ -736,12 +1275,11 @@ function injectProfileDatiScienceBox() {
     `;
 }
 
-// ==================== 3. SCHEDA: VOLUME SETTIMANALE FRAZIONALE & RECUPERI ====================
+// ==================== 3. SCHEDA: CHECK VOLUME INTERATTIVO & RECUPERI ====================
 function enhanceWorkoutSectionWithGuides() {
     const workoutContainer = document.getElementById('workout-container');
     if (!workoutContainer) return;
 
-    // A) Box Check Volume Settimanale Scheda (ACSM / Schoenfeld — conteggio frazionale)
     const volData = computeRoutineWeeklyVolume();
     const boxId = 'guide-routine-vol-box';
     const isOpen = !!scienceGuideState.openBoxes[boxId];
@@ -757,7 +1295,11 @@ function enhanceWorkoutSectionWithGuides() {
     if (volData.totalExercises === 0) {
         volWrap.innerHTML = '';
     } else {
-        const badges = Object.entries(volData.groups).map(([name, sets]) => {
+        const mainDefs = VOLUME_GROUP_DEFS.filter(d => !d.isMinor);
+        const minorDefs = VOLUME_GROUP_DEFS.filter(d => d.isMinor);
+
+        const badges = mainDefs.map(def => {
+            const sets = volData.totals[def.id] || 0;
             let statusCls = 'border-slate-700 text-slate-300 bg-slate-950/80';
             let tag = '';
             if (sets <= 0) {
@@ -777,19 +1319,27 @@ function enhanceWorkoutSectionWithGuides() {
                 tag = 'Alto';
             }
             return `
-                <div class="rounded-lg border ${statusCls} p-2 text-center">
-                    <div class="text-[8.5px] font-bold uppercase tracking-wide opacity-90 truncate">${gSafeEsc(name)}</div>
+                <button type="button" onclick="openVolumeMuscleDetail('routine', '${def.id}')" class="rounded-lg border ${statusCls} p-2 text-center transition-all hover:brightness-125 active:scale-95 cursor-pointer">
+                    <div class="text-[8.5px] font-bold uppercase tracking-wide opacity-90 truncate">${gSafeEsc(def.label)}</div>
                     <div class="text-xs font-black mt-0.5">${formatSetCount(sets)} <span class="text-[8.5px] font-semibold">serie</span></div>
-                    <div class="text-[8px] font-extrabold uppercase mt-0.5 opacity-80">${tag}</div>
-                </div>`;
+                    <div class="text-[8px] font-extrabold uppercase mt-0.5 opacity-80 flex items-center justify-center gap-0.5">${tag} <i class="fas fa-chevron-right text-[7px] opacity-70"></i></div>
+                </button>`;
         }).join('');
 
-        const extraEntries = Object.entries(volData.extras || {}).filter(([, s]) => s > 0);
-        const extrasHtml = extraEntries.length > 0
-            ? `<div class="flex flex-wrap gap-1.5 pt-0.5">${extraEntries.map(([name, s]) =>
-                `<span class="text-[9px] font-bold px-2.5 py-1 rounded-lg bg-slate-950/85 border border-slate-800 text-slate-300">${gSafeEsc(name)}: <b class="text-cyan-300">${formatSetCount(s)}</b> serie</span>`
-            ).join('')}</div>`
-            : '';
+        const minorButtonsHtml = `
+            <div class="grid grid-cols-2 gap-1.5 pt-0.5">
+                ${minorDefs.map(def => {
+                    const sets = volData.totals[def.id] || 0;
+                    const cls = sets > 0
+                        ? 'bg-slate-950/90 border-violet-500/35 text-slate-200 hover:border-cyan-400/50'
+                        : 'bg-slate-950/55 border-slate-800 text-slate-500 hover:border-slate-700';
+                    return `
+                        <button type="button" onclick="openVolumeMuscleDetail('routine', '${def.id}')" class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border text-[10px] font-bold transition-all active:scale-95 cursor-pointer ${cls}">
+                            <span class="truncate">${gSafeEsc(def.label)}</span>
+                            <span class="flex items-center gap-1 shrink-0"><b class="${sets > 0 ? 'text-cyan-300' : 'text-slate-500'}">${formatSetCount(sets)}</b> <i class="fas fa-chevron-right text-[8px] text-cyan-400/80"></i></span>
+                        </button>`;
+                }).join('')}
+            </div>`;
 
         const ratio = volData.pullSets > 0 ? +(volData.pushSets / volData.pullSets).toFixed(2) : (volData.pushSets > 0 ? 9.9 : 1.0);
         let balanceMsg = `<span class="text-emerald-300 font-bold">Spinta/Tirata equilibrato</span> (${formatSetCount(volData.pushSets)} vs ${formatSetCount(volData.pullSets)} serie).`;
@@ -802,8 +1352,8 @@ function enhanceWorkoutSectionWithGuides() {
         }
 
         const warnings = [];
-        Object.entries(volData.groups).forEach(([g, s]) => {
-            if (s > 22) warnings.push(`${g} oltre 22 serie (rischio junk volume)`);
+        mainDefs.forEach(def => {
+            if ((volData.totals[def.id] || 0) > 22) warnings.push(`${def.label} oltre 22 serie (rischio junk volume)`);
         });
 
         volWrap.innerHTML = `
@@ -815,7 +1365,7 @@ function enhanceWorkoutSectionWithGuides() {
                         </span>
                         <div class="min-w-0">
                             <div class="text-[11px] font-black text-white truncate">Check Volume Scheda (ACSM / Schoenfeld)</div>
-                            <div class="text-[9px] text-slate-400 truncate">${warnings.length ? gSafeEsc(warnings[0]) : 'Target ipertrofia: 10–20 serie/sett. per gruppo'}</div>
+                            <div class="text-[9px] text-slate-400 truncate">${warnings.length ? gSafeEsc(warnings[0]) : 'Tocca un muscolo o Spinta/Tirata per il dettaglio'}</div>
                         </div>
                     </div>
                     <i id="${boxId}-chev" class="fas fa-chevron-down text-cyan-400 text-xs transition-transform shrink-0" style="transform:${isOpen ? 'rotate(180deg)' : 'rotate(0deg)'}"></i>
@@ -823,12 +1373,16 @@ function enhanceWorkoutSectionWithGuides() {
 
                 <div id="${boxId}" class="${isOpen ? '' : 'hidden'} mt-3 pt-3 border-t border-slate-800 space-y-2.5">
                     <div class="grid grid-cols-3 gap-1.5">${badges}</div>
-                    ${extrasHtml}
-                    <div class="bg-slate-950/85 border border-slate-800 rounded-xl p-2.5 text-[10px] text-slate-300 leading-snug">
-                        <i class="fas fa-scale-balanced text-cyan-400 mr-1"></i>${balanceMsg}
-                    </div>
+                    ${minorButtonsHtml}
+                    <button type="button" onclick="openPushPullDetail('routine')" class="w-full bg-slate-950/90 hover:border-cyan-400/50 border border-violet-500/30 rounded-xl p-2.5 text-[10px] text-slate-300 leading-snug flex items-center justify-between gap-2 text-left transition-all active:scale-[0.985] cursor-pointer">
+                        <div>
+                            <i class="fas fa-scale-balanced text-cyan-400 mr-1"></i>${balanceMsg}
+                            <div class="text-[9px] text-cyan-300 font-bold mt-0.5">Tocca per vedere Spinta a sinistra e Tirata a destra</div>
+                        </div>
+                        <i class="fas fa-chevron-right text-cyan-400 text-xs shrink-0"></i>
+                    </button>
                     <div class="text-[9px] text-slate-400 leading-snug">
-                        <b>Conteggio frazionale (ACSM / Schoenfeld):</b> primario = 1 serie, sinergista medio = 0,5, lieve = 0,25. 6–9 serie = Base; 10–20 = Ottimale; oltre 22 = rischio junk volume.
+                        <b>Conteggio frazionale (ACSM / Schoenfeld):</b> primario = 1 serie, sinergista medio = 0,5, lieve = 0,25. Premi su ogni gruppo per vedere i sotto-muscoli.
                     </div>
                 </div>
             </div>
@@ -911,7 +1465,6 @@ function enhanceProgressioniWithGuides() {
     const boxId = 'guide-prog-rir-box';
     const isOpen = !!scienceGuideState.openBoxes[boxId];
 
-    // Smart Tip dinamico: controlla se su multiarticolari pesanti ci sono 3+ sedute recenti tutte a cedimento/🔴
     const heavyFailureAlerts = [];
     if (typeof currentRoutine !== 'undefined' && currentRoutine && currentRoutine.days) {
         const checked = new Set();
@@ -990,7 +1543,6 @@ function enhanceNutritionDashboardWithGuides() {
     const glasses = parseInt(localStorage.getItem(wKey) || '0', 10);
     const liters = (glasses * 0.25).toFixed(2).replace(/\.00$/, '.0').replace(/(\.\d)0$/, '$1');
 
-    // A) Aggiorna target acqua dinamico (EFSA + ACSM) mantenendo gli ID esistenti
     const glassesSpan = document.getElementById('water-glasses-count');
     if (glassesSpan && glassesSpan.parentElement) {
         const bonusTag = dyn.hasWorkout ? ' <span class="text-[10px] text-orange-300 font-bold">(+0.5L gym)</span>' : '';
@@ -1024,7 +1576,6 @@ function enhanceNutritionDashboardWithGuides() {
         }
     }
 
-    // B) Pannello Evidenze Proteine & Grassi (ISSN / SINU-LARN) sotto #bal-tech-comment
     const techComment = document.getElementById('bal-tech-comment');
     if (techComment && techComment.parentNode) {
         const p = gGetProfile();
@@ -1141,7 +1692,7 @@ function enhanceCheatFoodConfigWithGuides(item) {
     `;
 }
 
-// ==================== 8. REPORT -> ANALISI ALLENAMENTO: VOLUME SETT. & SPINTA/TIRATA ====================
+// ==================== 8. REPORT -> ANALISI ALLENAMENTO: VOLUME INTERATTIVO & SPINTA/TIRATA ====================
 function enhanceReportAnalysisWithGuides() {
     const diagEl = document.getElementById('report-radar-diagnosis');
     if (!diagEl || typeof lastComputedReport === 'undefined' || !lastComputedReport) return;
@@ -1162,7 +1713,11 @@ function enhanceReportAnalysisWithGuides() {
         return;
     }
 
-    const groupCells = Object.entries(analysis.weeklyGroups).map(([name, avgSets]) => {
+    const mainDefs = VOLUME_GROUP_DEFS.filter(d => !d.isMinor);
+    const minorDefs = VOLUME_GROUP_DEFS.filter(d => d.isMinor);
+
+    const groupCells = mainDefs.map(def => {
+        const avgSets = (analysis.weeklyTotals && analysis.weeklyTotals[def.id]) || 0;
         let cls = 'border-slate-800 text-slate-400 bg-slate-950/75';
         let label = '0';
         if (avgSets > 0 && avgSets < 6) {
@@ -1179,19 +1734,27 @@ function enhanceReportAnalysisWithGuides() {
             label = 'Alto';
         }
         return `
-            <div class="rounded-lg border ${cls} p-2 text-center">
-                <div class="text-[8.5px] font-bold uppercase opacity-90 truncate">${gSafeEsc(name)}</div>
+            <button type="button" onclick="openVolumeMuscleDetail('report', '${def.id}')" class="rounded-lg border ${cls} p-2 text-center transition-all hover:brightness-125 active:scale-95 cursor-pointer">
+                <div class="text-[8.5px] font-bold uppercase opacity-90 truncate">${gSafeEsc(def.label)}</div>
                 <div class="text-xs font-black mt-0.5">${formatSetCount(avgSets)}<span class="text-[8px] font-normal">/sett</span></div>
-                <div class="text-[8px] font-extrabold uppercase mt-0.5 opacity-80">${label}</div>
-            </div>`;
+                <div class="text-[8px] font-extrabold uppercase mt-0.5 opacity-80 flex items-center justify-center gap-0.5">${label} <i class="fas fa-chevron-right text-[7px] opacity-70"></i></div>
+            </button>`;
     }).join('');
 
-    const extraEntries = Object.entries(analysis.weeklyExtras || {}).filter(([, s]) => s > 0);
-    const extrasHtml = extraEntries.length > 0
-        ? `<div class="flex flex-wrap gap-1.5 pt-0.5">${extraEntries.map(([name, s]) =>
-            `<span class="text-[9px] font-bold px-2.5 py-1 rounded-lg bg-slate-950/85 border border-slate-800 text-slate-300">${gSafeEsc(name)}: <b class="text-cyan-300">${formatSetCount(s)}</b>/sett</span>`
-        ).join('')}</div>`
-        : '';
+    const minorButtonsHtml = `
+        <div class="grid grid-cols-2 gap-1.5 pt-0.5">
+            ${minorDefs.map(def => {
+                const avgSets = (analysis.weeklyTotals && analysis.weeklyTotals[def.id]) || 0;
+                const cls = avgSets > 0
+                    ? 'bg-slate-950/90 border-violet-500/35 text-slate-200 hover:border-cyan-400/50'
+                    : 'bg-slate-950/55 border-slate-800 text-slate-500 hover:border-slate-700';
+                return `
+                    <button type="button" onclick="openVolumeMuscleDetail('report', '${def.id}')" class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border text-[10px] font-bold transition-all active:scale-95 cursor-pointer ${cls}">
+                        <span class="truncate">${gSafeEsc(def.label)}</span>
+                        <span class="flex items-center gap-1 shrink-0"><b class="${avgSets > 0 ? 'text-cyan-300' : 'text-slate-500'}">${formatSetCount(avgSets)}</b>/sett <i class="fas fa-chevron-right text-[8px] text-cyan-400/80"></i></span>
+                    </button>`;
+            }).join('')}
+        </div>`;
 
     let ratioBadgeCls = 'bg-emerald-950/75 text-emerald-300 border-emerald-500/40';
     let ratioComment = 'Equilibrio Spinta/Tirata ideale (vicino a 1:1): protegge spalle e postura.';
@@ -1217,17 +1780,17 @@ function enhanceReportAnalysisWithGuides() {
                 <span class="text-[9px] text-slate-400 font-semibold">su ${analysis.weeks} sett.</span>
             </div>
             <div class="grid grid-cols-3 gap-1.5">${groupCells}</div>
-            ${extrasHtml}
+            ${minorButtonsHtml}
             <div class="text-[9px] text-slate-400 leading-snug">
-                Conteggio frazionale per gruppo muscolare: primario = 1 serie, sinergista = 0,5 / 0,25.
+                Tocca un gruppo muscolare per vedere sotto-muscoli, esercizi e intensità.
             </div>
-            <div class="pt-2 border-t border-slate-800/90 space-y-1.5">
+            <button type="button" onclick="openPushPullDetail('report')" class="w-full pt-2.5 border-t border-slate-800/90 space-y-1.5 text-left transition-all active:scale-[0.985] cursor-pointer">
                 <div class="flex items-center justify-between gap-2 text-[10px]">
                     <span class="font-extrabold text-slate-200"><i class="fas fa-scale-balanced text-violet-400 mr-1"></i>Spinta vs Tirata (NSCA)</span>
-                    <span class="px-2 py-0.5 rounded-full border font-black text-[9px] ${ratioBadgeCls}">${formatSetCount(analysis.pushSets)} vs ${formatSetCount(analysis.pullSets)} (${ratioDisplay})</span>
+                    <span class="px-2 py-0.5 rounded-full border font-black text-[9px] ${ratioBadgeCls}">${formatSetCount(analysis.pushSets)} vs ${formatSetCount(analysis.pullSets)} (${ratioDisplay}) <i class="fas fa-chevron-right ml-0.5 text-[8px]"></i></span>
                 </div>
                 <div class="text-[10px] text-slate-300 leading-snug">${ratioComment}</div>
-            </div>
+            </button>
         </div>
     `;
 }
@@ -1262,6 +1825,7 @@ function enhanceReportAnalysisWithGuides() {
 
     const onReady = () => {
         ensureScienceGuideSubpage();
+        ensureVolumeDetailSubpage();
         injectProfileGuideMenuRow();
         injectDomsScienceBox();
         injectProfileDatiScienceBox();
